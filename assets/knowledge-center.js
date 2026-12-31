@@ -31,7 +31,12 @@ function browse($,tg,notice,invalid){
  const chats=new Map([['self',self]]),urls=new Set()
  let filter='全部',selected=self,gen=0,dead=false,round=0,timer,listTimer,waiting=false,hold=0
  const elem=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e}
- const release=()=>{for(const url of urls)URL.revokeObjectURL(url);urls.clear()}
+ let observer
+ const release=()=>{
+   observer?.disconnect()
+   article.querySelectorAll('#messages section').forEach(card=>card.dispose?.())
+   for(const url of urls)URL.revokeObjectURL(url);urls.clear()
+ }
  const stamp=d=>new Date(d*1000).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
  const delay=()=>Math.max(0,hold-Date.now())
  function failure(e){
@@ -116,31 +121,88 @@ function browse($,tg,notice,invalid){
  $('#again').onclick=()=>{round=0;sync()}
  function fileButton(m,card,version){
    const label=m.name+(m.size?' · '+Math.ceil(m.size/1024)+' KB':'')
-   if(!m.load){card.append(elem('small',label+'（請在 Telegram 開啟）'));return}
-   const button=elem('button',(m.image?'查看圖片 · ':'下載 · ')+label)
-   button.onclick=async()=>{
-     if(delay())return
-     button.disabled=true;button.textContent='正在載入…'
+   const live=()=>!dead&&version===gen&&card.isConnected
+   if(!m.load&&!m.thumb){
+     const reason=m.restricted?'受保護':m.size>10485760?'超過 10 MB':'無法預覽'
+     card.append(elem('small',label+'（'+reason+'，請在 Telegram 開啟）'));return
+   }
+   const controller=new AbortController(),owned=new Set()
+   const preview=elem('button','載入縮圖…'),action=elem('button',(m.image?'查看原圖 · ':'下載 · ')+label)
+   preview.className='preview'
+   preview.setAttribute('aria-label','放大預覽 '+label)
+   card.dispose=()=>{
+     controller.abort();observer?.unobserve(preview)
+     for(const url of owned){URL.revokeObjectURL(url);urls.delete(url)}
+   }
+   async function read(loader,type){
+     const data=await loader(controller.signal)
+     if(!live()||!data.byteLength||data.byteLength>10485760)throw Error('invalid')
+     const url=URL.createObjectURL(new Blob([data],{type}))
+     urls.add(url);owned.add(url)
+     return url
+   }
+   async function picture(loader,type){
+     const url=await read(loader,type)
+     const img=elem('img','')
+     img.alt=m.name;img.src=url
+     try{await img.decode()}catch(e){
+       URL.revokeObjectURL(url);owned.delete(url);urls.delete(url);throw e
+     }
+     return img
+   }
+   let full,small
+   function original(){
+     return full??=picture(m.load,m.image).catch(e=>{full=null;throw e})
+   }
+   async function show(){
+     if(!live()||delay()||preview.disabled)return
+     preview.disabled=true
      try{
-       const data=await within(m.load(),60000)
-       if(dead||version!==gen||!card.isConnected)return
-       const url=URL.createObjectURL(new Blob([data],{type:m.image||'application/octet-stream'}))
-       urls.add(url)
-       if(m.image){
-         const img=document.createElement('img')
-         img.alt=m.name;img.src=url
-         img.onclick=()=>img.classList.toggle('large')
-         button.replaceWith(img)
-       }else{
-         const link=elem('a',label)
-         link.href=url;link.download=m.name.replace(/[\\/\u0000-\u001f]/g,'_')
-         button.replaceWith(link);link.click()
+       if(!small){
+         small=m.thumb?await picture(m.thumb,'image/jpeg'):await original()
+         if(live())preview.replaceChildren(small)
        }
      }catch(e){
-       failure(e);button.disabled=false;button.textContent='載入失敗，重試 · '+label
-     }
+       if(live()){failure(e);preview.textContent='縮圖載入失敗，點此重試'}
+     }finally{preview.disabled=false}
    }
-   card.append(button)
+   function enlarge(img){
+     if(!live())return
+     const dialog=elem('dialog',''),close=elem('button','關閉')
+     dialog.className='viewer'
+     dialog.setAttribute('aria-label',m.name)
+     dialog.append(close,img.cloneNode())
+     dialog.onclick=()=>dialog.close()
+     dialog.onclose=()=>dialog.remove()
+     card.append(dialog);dialog.showModal()
+   }
+   preview.onclick=()=>!small?show():m.image&&m.load?action.click():enlarge(small)
+   if(m.thumb||m.image){
+     card.append(preview)
+     preview.start=show
+     observer.observe(preview)
+   }
+   if(!m.load){card.append(elem('small',label+'（原檔請在 Telegram 開啟）'));return}
+   action.onclick=async()=>{
+     if(delay())return
+     action.disabled=true;const title=(m.image?'查看原圖 · ':'下載 · ')+label
+     action.textContent='正在載入…'
+     try{
+       if(m.image){
+         enlarge(await original())
+         action.textContent=title
+       }else{
+         const url=await read(m.load,'application/octet-stream')
+         if(!live())return
+         const link=elem('a','再次下載 · '+label)
+         link.href=url;link.download=m.name.replace(/[\\/\u0000-\u001f]/g,'_')
+         action.replaceWith(link);link.click()
+       }
+     }catch(e){
+       if(live()){failure(e);action.textContent='載入失敗，重試 · '+label}
+     }finally{action.disabled=false}
+   }
+   card.append(action)
  }
  function choose(c){
    clearTimeout(timer);release()
@@ -150,6 +212,25 @@ function browse($,tg,notice,invalid){
    article.innerHTML='<h3 id="chatTitle"></h3><div id="stream"><button id="older" hidden>載入較早訊息</button><div id="messages"></div></div><small id="msgInfo" role="status">載入中…</small>'
    $('#chatTitle').textContent=c.title
    const stream=$('#stream'),list=$('#messages'),info=$('#msgInfo'),older=$('#older')
+   const queue=new Set()
+   let active=0
+   function pump(){
+     while(current()&&active<2&&queue.size){
+       const button=queue.values().next().value
+       queue.delete(button)
+       if(!button.isConnected)continue
+       observer.unobserve(button);active++
+       button.start().finally(()=>{active--;pump()})
+     }
+   }
+   observer=new IntersectionObserver(entries=>{
+     if(!current())return
+     for(const e of entries){
+       if(e.isIntersecting)queue.add(e.target)
+       else queue.delete(e.target)
+     }
+     pump()
+   },{root:stream})
    const items=new Map()
    let busy=false,first=true
    draw()
@@ -167,7 +248,7 @@ function browse($,tg,notice,invalid){
        if(!previous){
          for(const [id,item] of items){
            if((rows.length<40||id>=rows[0].id)&&!seen.has(id)){
-             item.node.remove();items.delete(id)
+             item.node.dispose?.();item.node.remove();items.delete(id)
            }
          }
        }
@@ -179,7 +260,7 @@ function browse($,tg,notice,invalid){
          card.classList.toggle('op',!!m.out)
          card.append(elem('small',(m.sender?m.sender+' · ':'')+stamp(m.date)),document.createTextNode(m.text))
          if(m.name)fileButton(m,card,version)
-         if(old)old.node.replaceWith(card)
+         if(old){old.node.dispose?.();old.node.replaceWith(card)}
          else list.insertBefore(card,[...list.children].find(n=>Number(n.dataset.id)>m.id)||null)
          items.set(m.id,{sign,node:card})
        }
@@ -189,7 +270,7 @@ function browse($,tg,notice,invalid){
        first=false
        status.textContent='Telegram · 唯讀'
        info.textContent=(items.size?'更新於 '+new Date().toLocaleTimeString('zh-TW'):'沒有訊息')+' · 不發送已讀回條'
-       hint.textContent=notice+'目前對話約每 8 秒更新，清單約每 20 秒更新。圖片及附件點選後才載入，單檔上限 10 MB。'
+       hint.textContent=notice+'目前對話約每 8 秒更新，清單約每 20 秒更新。自動顯示可用縮圖，點圖放大。沒有縮圖的圖片會載入原圖，原檔上限 10 MB。'
      }catch(e){
        if(!current())return
        failure(e)
@@ -374,7 +455,7 @@ function mount($){
    abort=new AbortController()
    const signal=abort.signal
    try{
-     const sdk=await import('./tg-sdk.js?v=dialogs1')
+     const sdk=await import('./tg-sdk.js?v=media1')
      if(epoch!==id)return
      const tg=client=sdk.openClient(config.apiId,config.apiHash)
      await within(tg.prepare(),15000)
@@ -499,7 +580,12 @@ if (host) {
   #chatTitle{overflow-wrap:anywhere;margin:0}#messages section{margin:0 0 10px;padding:10px 14px;max-width:90%}
   #messages section.op{margin-left:auto}#messages small{margin-bottom:5px}
   #messages :is(img,a,button){display:block;max-width:100%;margin-top:6px;white-space:normal;overflow-wrap:anywhere}
-  #messages img{max-height:180px;cursor:zoom-in;border-radius:6px}#messages img.large{max-height:none;cursor:zoom-out}
+  #messages .preview{width:248px;height:165px;padding:0;overflow:hidden;background:#819aba15;border:1px solid #819aba42;color:inherit;cursor:zoom-in}
+  #messages .preview img{width:100%;height:100%;object-fit:contain;margin:0}
+  .viewer{padding:12px;border:0;border-radius:12px;background:#142437;max-width:96vw;max-height:96vh}
+  .viewer::backdrop{background:#061424cc}
+  #messages .viewer img{max-height:80vh;max-width:88vw;object-fit:contain;cursor:zoom-out}
+  #messages .viewer button{margin:0 0 6px auto}
   #messages a{color:inherit}#older{margin:0 auto 12px}#msgInfo{font-size:12px}
   article:has(#stream){overflow:hidden}
   :host([data-theme=dark]) #chats button.active{background:#165a67}
