@@ -1,4 +1,4 @@
-// In-memory fixtures only. No account, network or storage access.
+// Personal mode uses an isolated loopback frame. The parent never receives chat data.
 const host = document.querySelector('#communications')
 if (host) {
   const syncTheme=()=>host.dataset.theme=document.documentElement.dataset.theme||'light'
@@ -40,11 +40,17 @@ if (host) {
   :host([data-theme=dark]) :is(small,footer,aside b){color:#b2d5e7}
   :host([data-theme=dark]) i{background:#32465e}
   @container(max-width:600px){header span{font-size:11px;padding:2px 5px}header strong{font-size:13px}header button{padding:6px}nav,aside,article{padding:14px}}
+  #personal{border-color:#178173;color:#136457;margin:0 0 12px}
+  .personal article{padding:0;overflow:hidden}
+  .personal iframe{height:100%;width:100%;border:0;min-height:300px}
+  .personal nav div,.personal nav input,.personal nav #none,.personal aside>*:not(h3):not(.privacy){display:none}
+  .privacy{display:none}.personal .privacy{display:block}
+  @container(max-width:800px){.personal article{height:420px}}
   </style>
   <div class="panel" role="region" aria-label="通訊中心"><header><strong>通訊中心</strong><span>模擬資料</span><button id="toggle" aria-expanded="true">收合 AI</button><button id="collapse" aria-expanded="true">收合</button></header>
-  <main><nav><h3>Telegram 群組</h3><input type="search" aria-label="搜尋群組" placeholder="搜尋群組"><small id="none" hidden>沒有符合的群組</small><div></div><small>Teams 尚未串接</small></nav>
+  <main><nav><h3>Telegram</h3><button id="personal" type="button">連接我的 Telegram</button><small class="privacy">我的最愛 · 唯讀</small><input type="search" aria-label="搜尋群組" placeholder="搜尋群組"><small id="none" hidden>沒有符合的群組</small><div></div><small>Teams 尚未串接</small></nav>
   <i id="left"></i><article></article><i id="right"></i>
-  <aside><h3>AI 工作面板</h3><small>翻譯與分析為範例，未呼叫 AI</small>
+  <aside><h3>AI 工作面板</h3><div class="privacy"><b>個人唯讀模式</b><p>不傳送訊息，未啟用 AI 或日誌匯入。</p><p><span id="localInfo" role="status"></span></p><button id="retry">重新載入配對欄</button><p>關閉網頁後，工具仍在運作。請在工具按 Q 登出。</p></div><small>翻譯與分析為範例，未呼叫 AI</small>
   <b>翻譯</b><p id="translation"></p><b>分析與待辦</b><p id="analysis"></p>
   <label>案件狀態<select><option>待追蹤</option><option>待回覆</option><option>處理中</option><option>已解決</option></select></label>
   <textarea maxlength="500" rows="3" placeholder="請勿輸入真實客戶資料"></textarea>
@@ -85,13 +91,56 @@ if (host) {
       renderEvents()
     }
   })
-  $('nav button').click()
+  $('nav div button').click()
+  const personal=$('#personal')
+  let pending
+  window.addEventListener('message',event=>{
+    const frame=$('article iframe')
+    if(!frame || event.source!==frame.contentWindow || event.origin!=='http://127.0.0.1:17683' || event.data!=='op-viewer-ready')return
+    clearTimeout(pending)
+    $('#localInfo').textContent='本機工具已回應。配對後可查看最近 20 筆，約每 8 秒更新。'
+  })
+  function connectLocal(){
+    clearTimeout(pending)
+    $('.panel').classList.add('personal')
+    $('header span').textContent='本機唯讀'
+    personal.textContent='返回模擬資料'
+    const frame=document.createElement('iframe')
+    frame.title='Telegram 我的最愛'
+    frame.referrerPolicy='no-referrer'
+    frame.allow='local-network-access http://127.0.0.1:17683; loopback-network http://127.0.0.1:17683'
+    frame.src='http://127.0.0.1:17683/viewer'
+    $('#localInfo').textContent='請開啟 OP Telegram Live，並允許此頁存取本機網路。'
+    $('article').replaceChildren(frame)
+    pending=setTimeout(async()=>{
+      let denied=false
+      try{
+        const result=await navigator.permissions.query({name:'local-network-access'})
+        denied=result.state==='denied'
+      }catch{}
+      if($('article iframe')!==frame)return
+      $('#localInfo').textContent=denied?'瀏覽器拒絕了本機網路存取。請檢查網站權限，再按下方按鈕。':'未收到回應。請確認工具已登入，且此網站有本機網路權限，再重新載入配對欄。'
+    },7000)
+  }
+  personal.onclick=()=>{
+    if(!$('.panel').classList.contains('personal'))return connectLocal()
+    clearTimeout(pending)
+    $('.panel').classList.remove('personal')
+    $('header span').textContent='模擬資料'
+    personal.textContent='連接我的 Telegram'
+    $('nav .active').click()
+  }
+  $('#retry').onclick=connectLocal
+  if(location.hash==='#telegram-local')connectLocal()
+  window.addEventListener('hashchange',()=>{
+    if(location.hash==='#telegram-local'&&!$('.panel').classList.contains('personal'))connectLocal()
+  })
   $('nav input').oninput=e=>{
     const keyword=e.target.value.trim().toLowerCase()
-    for(const button of root.querySelectorAll('nav button')){
+    for(const button of root.querySelectorAll('nav div button')){
       button.hidden=!button.textContent.toLowerCase().includes(keyword)
     }
-    $('#none').hidden=!!$('nav button:not([hidden])')
+    $('#none').hidden=!!$('nav div button:not([hidden])')
   }
   $('textarea').oninput=e=>{current.note=e.target.value}
   $('select').onchange=e=>{
