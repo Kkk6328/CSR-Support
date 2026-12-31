@@ -1,4 +1,208 @@
-// Personal mode uses an isolated loopback frame. The parent never receives chat data.
+// Only encrypted credentials and an optional session are persisted, never chat history.
+const storageKey='csr.telegram.self.v1'
+const bytes=new TextEncoder()
+async function vaultKey(pass,salt){
+ const seed=await crypto.subtle.importKey('raw',bytes.encode(pass),'PBKDF2',false,['deriveKey'])
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:600000,hash:'SHA-256'},seed,
+   {name:'AES-GCM',length:256},false,['encrypt','decrypt'])
+}
+async function remember(value,pass,signal){
+ const salt=crypto.getRandomValues(new Uint8Array(16))
+ const iv=crypto.getRandomValues(new Uint8Array(12))
+ const key=await vaultKey(pass,salt)
+ const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,bytes.encode(JSON.stringify(value)))
+ signal.throwIfAborted()
+ localStorage.setItem(storageKey,JSON.stringify([[...salt],[...iv],[...new Uint8Array(data)]]))
+}
+async function unlock(value,pass){
+ const [salt,iv,data]=JSON.parse(value).map(x=>new Uint8Array(x))
+ const key=await vaultKey(pass,salt)
+ return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv},key,data)))
+}
+function saved(){try{return localStorage.getItem(storageKey)}catch{return null}}
+function within(p,ms){
+ let timer
+ return Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms)})]).finally(()=>clearTimeout(timer))
+}
+function mount($){
+ const box=$('article'),state=$('header span'),exit=$('#personal'),hint=$('#localInfo')
+ let client,abort,timer,expire,epoch=0,authenticated=false,locked=false
+ const set=html=>{box.innerHTML=html;box.scrollTop=0}
+ function clear(){
+   epoch++
+   clearTimeout(timer);clearTimeout(expire)
+   abort?.abort()
+   abort=null
+   const old=client
+   client=null;authenticated=false
+   old?.stop().catch(()=>{})
+   box.replaceChildren()
+ }
+ function start(message=''){
+   clear()
+   const stored=saved()
+   state.textContent='尚未登入'
+   hint.textContent='僅讀取「我的最愛」最近 20 筆，不發送訊息，不將內容交給 AI。'
+   exit.disabled=false;exit.hidden=true
+   set(`<div class="auth"><h3>${stored?'解鎖 Telegram':'用手機掃碼登入'}</h3>
+   <small id="warning" role="status"></small>
+   ${stored?'':`<label>App api_id<input id="api" inputmode="numeric" autocomplete="off" placeholder="數字 ID"></label>
+   <label>App api_hash<input id="hash" type="password" autocomplete="off" placeholder="32 位英數字"></label>
+   <small>使用你在 <a href="https://my.telegram.org/apps" target="_blank" rel="noopener noreferrer">Telegram 開發工具</a> 申請的資料。</small>
+   <label><input id="keep" type="checkbox"> 在私人電腦加密保留登入</label>`}
+   <label id="secret" ${stored?'':'hidden'}>本機解鎖密碼<input id="passcode" type="password" autocomplete="off" placeholder="${stored?'輸入你設定的本機密碼':'自訂至少 10 字，請勿重用 Telegram 密碼'}"></label>
+   <button id="begin">${stored?'解鎖並開啟':'顯示 QR Code'}</button>
+   ${stored?'<button id="forget">清除本機授權</button>':''}</div>`)
+   const warn=$('#warning')
+   warn.textContent=message
+   if(stored){
+     $('#forget').onclick=()=>{
+       if(confirm('清除本機資料後需重新掃碼。請另至 Telegram「設定 → 裝置」終止 OP Browser 授權。')){
+         localStorage.removeItem(storageKey);start()
+       }
+     }
+   }else $('#keep').onchange=()=>{$('#secret').hidden=!$('#keep').checked}
+   $('#begin').onclick=async()=>{
+     const id=epoch
+     const keep=stored||$('#keep')?.checked
+     let pass=keep?$('#passcode').value:''
+     let config
+     if(keep&&pass.length<10){warn.textContent='本機密碼至少 10 個字元';return}
+     $('#begin').disabled=true
+     if(stored){
+       try{config=await unlock(stored,pass)}catch{warn.textContent='無法解鎖，請確認本機密碼。';$('#begin').disabled=false;return}
+     }else{
+       config={apiId:Number($('#api').value.trim()),apiHash:$('#hash').value.trim()}
+       if(!Number.isInteger(config.apiId)||config.apiId<1||config.apiId>2147483647||!/^[a-f0-9]{32}$/i.test(config.apiHash)){
+         warn.textContent='請確認 API ID 和 32 位 API Hash。';$('#begin').disabled=false;return
+       }
+     }
+     if(epoch!==id)return
+     warn.textContent=''
+     await connect(config,pass,id)
+   }
+   box.onkeydown=e=>{if(e.key==='Enter'&&e.target.tagName==='INPUT')$('#begin')?.click()}
+ }
+ async function connect(config,pass,id){
+   state.textContent='連線中'
+   exit.hidden=false;exit.textContent='取消登入'
+   set('<div class="auth" role="status">正在連接 Telegram…</div>')
+   abort=new AbortController()
+   const signal=abort.signal
+   let wrong=false
+   try{
+     const sdk=await import('./tg-sdk.js?v=0329')
+     if(epoch!==id)return
+     const tg=client=sdk.openClient(config.apiId,config.apiHash)
+     await within(tg.prepare(),15000)
+     if(epoch!==id)return
+     if(config.session){
+       await within(tg.restore(config.session),15000)
+     }else{
+       let first=true
+       timer=setTimeout(()=>{if(epoch===id&&first)start('未能取得 QR Code。請確認網路允許 Telegram 連線。')},30000)
+       await tg.login({
+         abortSignal:signal,
+         onUrlUpdated:(url,date)=>{
+           if(epoch!==id)return
+           first=false;clearTimeout(timer);clearTimeout(expire)
+           state.textContent='等待掃碼'
+           set('<div class="auth qr"><h3>掃描 QR Code</h3><canvas aria-label="Telegram 登入 QR Code"></canvas><p>手機 Telegram → 設定 → 裝置 → 連結桌面裝置</p><small>請勿分享或截圖。到期後自動更新。</small></div>')
+           sdk.renderCode($('canvas'),url).catch(()=>{if(epoch===id)start('QR Code 顯示失敗，請重試。')})
+           expire=setTimeout(()=>{if(id===epoch&&$('canvas')){set('<p>正在更新 QR Code…</p>');timer=setTimeout(()=>{if(epoch===id)start('QR Code 已失效，請重新連線。')},30000)}},Math.max(0,date.getTime()-Date.now()))
+         },
+         onQrScanned:()=>{if(id===epoch){clearTimeout(timer);clearTimeout(expire);set('<p>已掃描，正在驗證…</p>')}},
+         invalidPasswordCallback:()=>{wrong=true},
+         password:()=>new Promise((resolve,reject)=>{
+           if(signal.aborted)return reject(signal.reason)
+           clearTimeout(timer);clearTimeout(expire)
+           state.textContent='兩步驗證'
+           set('<div class="auth"><h3>Telegram 兩步驗證</h3><label>雲端密碼<input id="two" type="password" autocomplete="off"></label><small id="warning"></small><button id="verify">確認登入</button></div>')
+           if(wrong)$('#warning').textContent='密碼未通過，請重新輸入。'
+           const field=$('#two')
+           field.focus()
+           const cancel=()=>reject(signal.reason)
+           signal.addEventListener('abort',cancel,{once:true})
+           field.onkeydown=e=>{if(e.key==='Enter')$('#verify').click()}
+           $('#verify').onclick=()=>{
+             if(!field.value)return
+             signal.removeEventListener('abort',cancel)
+             resolve(field.value);field.value=''
+             set('<p>正在驗證…</p>')
+           }
+         })
+       })
+     }
+     if(epoch!==id)return
+     authenticated=true
+     clearTimeout(timer);clearTimeout(expire)
+     exit.textContent='登出 Telegram'
+     let notice=''
+     exit.disabled=true
+     if(pass&&!config.session){
+       try{
+         const session=await tg.export()
+         if(epoch!==id)return
+         await remember({...config,session},pass,signal)
+       }catch{notice='這次無法保留登入。'}
+     }
+     if(epoch!==id)return
+     pass='';config=null
+     if(epoch!==id)return
+     exit.disabled=false
+     set('<div id="messages"></div>')
+     let last=''
+     async function refresh(){
+       if(epoch!==id)return
+       try{
+         const rows=await within(tg.history(),25000)
+         if(epoch!==id)return
+         state.textContent='我的最愛 · 唯讀'
+         hint.textContent=notice+'更新於 '+new Date().toLocaleTimeString('zh-TW')+'。網頁開啟時約每 8 秒更新。'
+         const next=JSON.stringify(rows)
+         if(last!==next){
+           const follow=!last||box.scrollHeight-box.scrollTop-box.clientHeight<70
+           last=next
+           const list=$('#messages')
+           list.replaceChildren()
+           for(const [date,text] of rows){
+             const section=document.createElement('section'),stamp=document.createElement('small')
+             stamp.textContent=new Date(date*1000).toLocaleString('zh-TW')
+             section.append(stamp,document.createTextNode(text));list.append(section)
+           }
+           if(!rows.length)list.textContent='我的最愛目前沒有文字訊息。'
+           if(follow)box.scrollTop=box.scrollHeight
+         }
+         timer=setTimeout(refresh,8000)
+       }catch(e){
+         if(epoch!==id)return
+         if(e.code===401){try{localStorage.removeItem(storageKey)}catch{}start('授權已失效，請重新掃碼。');return}
+         state.textContent='同步暫停'
+         hint.textContent='無法更新，稍後會重新嘗試。'
+         timer=setTimeout(refresh,Math.max(30000,(Number(e.seconds)||0)*1000))
+       }
+     }
+     refresh()
+   }catch(e){
+     if(epoch===id)start(e.text==='API_ID_INVALID'?'應用程式資料無效。':e.code===420?'Telegram 暫時限制登入，請稍後再試。':'連線失敗，請檢查網路與應用程式資料後重試。')
+   }
+ }
+ exit.onclick=async()=>{
+   if(locked)return
+   if(!authenticated)return start()
+   locked=true;exit.disabled=true
+   epoch++; clearTimeout(timer)
+   set('<p>正在登出…</p>')
+   let message='已登出。'
+   try{await within(client.logout(),10000)}catch{message='未確認伺服器登出。請至 Telegram 設定 → 裝置，終止 OP Browser。'}
+   try{localStorage.removeItem(storageKey)}catch{}
+   locked=false;exit.disabled=false;start(message)
+ }
+ window.addEventListener('pagehide',clear)
+ window.addEventListener('pageshow',e=>{if(e.persisted)start()})
+ start()
+}
+
 const host = document.querySelector('#communications')
 if (host) {
   const syncTheme=()=>host.dataset.theme=document.documentElement.dataset.theme||'light'
@@ -40,119 +244,30 @@ if (host) {
   :host([data-theme=dark]) :is(small,footer,aside b){color:#b2d5e7}
   :host([data-theme=dark]) i{background:#32465e}
   @container(max-width:600px){header span{font-size:11px;padding:2px 5px}header strong{font-size:13px}header button{padding:6px}nav,aside,article{padding:14px}}
-  #personal{border-color:#178173;color:#136457;margin:0 0 12px}
-  .personal article{padding:0;overflow:hidden}
-  .personal iframe{height:100%;width:100%;border:0;min-height:300px}
-  .personal nav div,.personal nav input,.personal nav #none,.personal aside>*:not(h3):not(.privacy){display:none}
-  .privacy{display:none}.personal .privacy{display:block}
-  @container(max-width:800px){.personal article{height:420px}}
+
+  .auth{width:min(100%,390px);margin:auto;display:grid;gap:10px}
+  .auth label{display:block;font-size:14px;font-weight:600}
+  .auth input:not([type=checkbox]){width:100%;font:inherit;color:inherit;border:1px solid #99aec4;background:transparent;padding:9px 12px;border-radius:8px;margin-top:3px}
+  .auth a{color:#1367b4}.auth [hidden],button[hidden],#warning:empty{display:none}
+  .auth h3{margin:0}.auth.qr{text-align:center}.auth canvas{margin:auto;max-width:100%;height:auto!important;aspect-ratio:1}
+  .auth button:not(#forget){background:#1568ab;color:white}
+  #warning{color:#a7342b;font-weight:bold}
+  #messages section{margin:0 0 12px auto;white-space:pre-wrap;word-break:break-word}
+  nav b{display:block;background:#1773ae19;border-radius:10px;padding:12px;margin-bottom:18px}
+  :host([data-theme=dark]) .auth a{color:#80cdfa}
+  :host([data-theme=dark]) #warning{color:#ffac9d}
+  @container(max-width:800px){article{max-height:520px}nav{padding-bottom:0}nav b{margin-bottom:6px}}
+  @container(max-width:500px){header span{display:none}}
   </style>
-  <div class="panel" role="region" aria-label="通訊中心"><header><strong>通訊中心</strong><span>模擬資料</span><button id="toggle" aria-expanded="true">收合 AI</button><button id="collapse" aria-expanded="true">收合</button></header>
-  <main><nav><h3>Telegram</h3><button id="personal" type="button">連接我的 Telegram</button><small class="privacy">我的最愛 · 唯讀</small><input type="search" aria-label="搜尋群組" placeholder="搜尋群組"><small id="none" hidden>沒有符合的群組</small><div></div><small>Teams 尚未串接</small></nav>
+  <div class="panel" role="region" aria-label="通訊中心"><header><strong>通訊中心</strong><span role="status">尚未登入</span><button id="toggle" aria-expanded="true">收合 AI</button><button id="collapse" aria-expanded="true">收合</button></header>
+  <main><nav><h3>Telegram</h3><b>我的最愛</b><button id="personal" hidden>取消登入</button><small>Teams 尚未串接</small></nav>
   <i id="left"></i><article></article><i id="right"></i>
-  <aside><h3>AI 工作面板</h3><div class="privacy"><b>個人唯讀模式</b><p>不傳送訊息，未啟用 AI 或日誌匯入。</p><p><span id="localInfo" role="status"></span></p><button id="retry">重新載入配對欄</button><p>關閉網頁後，工具仍在運作。請在工具按 Q 登出。</p></div><small>翻譯與分析為範例，未呼叫 AI</small>
-  <b>翻譯</b><p id="translation"></p><b>分析與待辦</b><p id="analysis"></p>
-  <label>案件狀態<select><option>待追蹤</option><option>待回覆</option><option>處理中</option><option>已解決</option></select></label>
-  <textarea maxlength="500" rows="3" placeholder="請勿輸入真實客戶資料"></textarea>
-  <button id="log">建立測試日誌</button> <button id="pass">記錄交接</button>
-  <ul aria-live="polite"></ul><small>僅供測試，重新整理即清除</small></aside></main></div>`
+  <aside><h3>AI 工作面板</h3><b>個人唯讀測試</b><p id="localInfo"></p>
+  <small>AI 翻譯、日誌匯入與客戶群組均未啟用。</small>
+  <b>登入與隱私</b><p>請確認網址為 kkk6328.github.io。掃碼會授權 Telegram 帳號登入，唯讀範圍由本頁程式限制。</p>
+  <small>共用電腦請勿保留登入。離開前請按「登出 Telegram」。關閉分頁會停止更新，無法代替登出。</small></aside></main></div>`
   const $ = s => root.querySelector(s)
-  const groups = [
-    ['01　遊戲開啟異常','The game freezes on launch.','遊戲啟動時畫面卡住。','確認裝置、發生時間與遊戲編號。','截圖.png'],
-    ['02　測試環境對接','Can you check the UAT response?','能協助確認測試環境的回應嗎？','核對請求時間與錯誤碼。','測試紀錄.txt']
-  ].map(([name,en,zh,task,file])=>({name,en,zh,task,file,status:'待追蹤',events:[],note:''}))
-  let current
-  function renderEvents(){
-    $('ul').replaceChildren(...current.events.map(text=>{
-      const li=document.createElement('li')
-      li.textContent=text
-      return li
-    }))
-  }
-  function record(action){
-    current.events.unshift(new Date().toLocaleTimeString('zh-TW')+' · 模擬 OP A · '+action)
-    renderEvents()
-  }
-  groups.forEach(group=>{
-    const button=$('nav div').appendChild(document.createElement('button'))
-    button.textContent=group.name
-    button.onclick=()=>{
-      $('nav .active')?.classList.remove('active')
-      button.classList.add('active')
-      current=group
-      $('article').innerHTML='<h3></h3><section><small>測試客戶　10:20</small><p></p><small id="file"></small></section><section class="op"><small>模擬 OP A　10:21</small>We’ll check and get back to you.</section><footer>唯讀模擬 · 無法傳送訊息</footer>'
-      $('article h3').textContent=group.name
-      $('article p').textContent=group.en
-      $('#file').textContent='附件範例 · '+group.file
-      $('#translation').textContent=group.zh
-      $('#analysis').textContent=group.task
-      $('select').value=group.status
-      $('textarea').value=group.note
-      renderEvents()
-    }
-  })
-  $('nav div button').click()
-  const personal=$('#personal')
-  let pending
-  window.addEventListener('message',event=>{
-    const frame=$('article iframe')
-    if(!frame || event.source!==frame.contentWindow || event.origin!=='http://127.0.0.1:17683' || event.data!=='op-viewer-ready')return
-    clearTimeout(pending)
-    $('#localInfo').textContent='本機工具已回應。配對後可查看最近 20 筆，約每 8 秒更新。'
-  })
-  function connectLocal(){
-    clearTimeout(pending)
-    $('.panel').classList.add('personal')
-    $('header span').textContent='本機唯讀'
-    personal.textContent='返回模擬資料'
-    const frame=document.createElement('iframe')
-    frame.title='Telegram 我的最愛'
-    frame.referrerPolicy='no-referrer'
-    frame.allow='local-network-access http://127.0.0.1:17683; loopback-network http://127.0.0.1:17683'
-    frame.src='http://127.0.0.1:17683/viewer'
-    $('#localInfo').textContent='請開啟 OP Telegram Live，並允許此頁存取本機網路。'
-    $('article').replaceChildren(frame)
-    pending=setTimeout(async()=>{
-      let denied=false
-      try{
-        const result=await navigator.permissions.query({name:'local-network-access'})
-        denied=result.state==='denied'
-      }catch{}
-      if($('article iframe')!==frame)return
-      $('#localInfo').textContent=denied?'瀏覽器拒絕了本機網路存取。請檢查網站權限，再按下方按鈕。':'未收到回應。請確認工具已登入，且此網站有本機網路權限，再重新載入配對欄。'
-    },7000)
-  }
-  personal.onclick=()=>{
-    if(!$('.panel').classList.contains('personal'))return connectLocal()
-    clearTimeout(pending)
-    $('.panel').classList.remove('personal')
-    $('header span').textContent='模擬資料'
-    personal.textContent='連接我的 Telegram'
-    $('nav .active').click()
-  }
-  $('#retry').onclick=connectLocal
-  if(location.hash==='#telegram-local')connectLocal()
-  window.addEventListener('hashchange',()=>{
-    if(location.hash==='#telegram-local'&&!$('.panel').classList.contains('personal'))connectLocal()
-  })
-  $('nav input').oninput=e=>{
-    const keyword=e.target.value.trim().toLowerCase()
-    for(const button of root.querySelectorAll('nav div button')){
-      button.hidden=!button.textContent.toLowerCase().includes(keyword)
-    }
-    $('#none').hidden=!!$('nav div button:not([hidden])')
-  }
-  $('textarea').oninput=e=>{current.note=e.target.value}
-  $('select').onchange=e=>{
-    record(current.status+' → '+e.target.value)
-    current.status=e.target.value
-  }
-  $('#log').onclick=()=>record('日誌 · '+current.zh+' '+current.status)
-  $('#pass').onclick=()=>{
-    if(!current.note.trim()) return $('textarea').focus()
-    record('交接 · '+current.note.trim())
-    current.note=$('textarea').value=''
-  }
+  mount($)
   for(const bar of root.querySelectorAll('i')){
     const left=bar.id==='left'
     const key=left?'--a':'--b'
