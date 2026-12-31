@@ -83,15 +83,111 @@ function mount($){
    }
    box.onkeydown=e=>{if(e.key==='Enter'&&e.target.tagName==='INPUT')$('#begin')?.click()}
  }
+ async function scan(tg,sdk,id,signal){
+   const alive=()=>{signal.throwIfAborted();if(id!==epoch)throw Error('cancelled')}
+   let wake,pending=false,wrong=false
+   const unwatch=tg.watch(update=>{
+     const isToken=u=>u?._==='updateLoginToken'
+     if(isToken(update)||isToken(update?.update)||update?.updates?.some(isToken)){
+       pending=true
+       wake?.('scan')
+     }
+   })
+   const step=async(label,operation)=>{
+     alive()
+     state.textContent=label
+     set('<div class="auth" role="status"><h3></h3><small>請保留此分頁，正在等待 Telegram 回覆。</small></div>')
+     $('article h3').textContent=label
+     const result=await within(operation(),25000)
+     alive()
+     return result
+   }
+   async function twoFactor(){
+     for(;;){
+       alive()
+       state.textContent='兩步驗證'
+       set('<div class="auth"><h3>Telegram 兩步驗證</h3><label>雲端密碼<input id="two" type="password" autocomplete="off"></label><small role="alert" id="warning"></small><button id="verify">確認登入</button></div>')
+       if(wrong)$('#warning').textContent='密碼未通過，請重新輸入。'
+       const field=$('#two')
+       field.focus()
+       const value=await new Promise((resolve,reject)=>{
+         const cancel=()=>reject(signal.reason)
+         signal.addEventListener('abort',cancel,{once:true})
+         field.onkeydown=e=>{if(e.key==='Enter')$('#verify').click()}
+         $('#verify').onclick=()=>{
+           if(!field.value)return
+           signal.removeEventListener('abort',cancel)
+           resolve(field.value);field.value=''
+         }
+       })
+       try{
+         await step('驗證兩步密碼中',()=>tg.password(value,signal))
+         return
+       }catch(e){
+         if(e.text!=='PASSWORD_HASH_INVALID')throw e
+         wrong=true
+       }
+     }
+   }
+   let action='first'
+   try{
+     for(;;){
+       alive()
+       pending=false
+       let res
+       try{
+         const label={first:'正在取得 QR Code',scan:'已收到掃碼通知，正在驗證',manual:'正在查詢手機確認結果',renew:'正在更新 QR Code'}[action]
+         res=await step(label,()=>tg.token(signal))
+         if(res._==='auth.loginTokenMigrateTo'){
+           res=await step('正在切換 Telegram 資料中心',()=>tg.migrate(res.dcId,res.token,signal))
+         }
+       }catch(e){
+         alive()
+         if(e.text==='SESSION_PASSWORD_NEEDED')return await twoFactor()
+         if(e.text==='AUTH_TOKEN_EXPIRED'&&action!=='renew'){action='renew';continue}
+         throw e
+       }
+       if(res._==='auth.loginTokenSuccess'){
+         if(res.authorization?._!=='auth.authorization'||!res.authorization.user?.self)throw Error('invalid authorization')
+         await step('正在完成登入',()=>tg.authorize(res.authorization))
+         return
+       }
+       if(res._!=='auth.loginToken')throw Error('invalid token response')
+       const url='tg://login?token='+btoa(String.fromCharCode(...res.token)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
+       state.textContent='等待手機確認'
+       set('<div class="auth qr"><h3>掃描 QR Code</h3><canvas aria-label="Telegram 登入 QR Code"></canvas><small id="scanInfo" role="status"></small><button id="checkLogin">我已在手機確認</button></div>')
+       $('#scanInfo').textContent=action==='first'?'Telegram → 設定 → 裝置 → 連結桌面裝置，掃描後在手機確認。':action==='renew'?'已更新 QR Code，請掃描目前的圖碼。':'尚未收到授權，請確認手機提示。若圖碼已更新，請掃描新碼。'
+       hint.textContent='請勿分享 QR Code。手機已確認但畫面沒有切換時，按「我已在手機確認」查詢。'
+       await sdk.renderCode($('canvas'),url)
+       alive()
+       const remaining=Math.min(60000,res.expires*1000-Date.now())
+       if(remaining<=0&&action==='renew')throw Error('clock')
+       action=await new Promise((resolve,reject)=>{
+         const done=reason=>{
+           clearTimeout(expire)
+           signal.removeEventListener('abort',cancel)
+           wake=null
+           if(reason==='cancel')reject(signal.reason)
+           else resolve(reason)
+         }
+         const cancel=()=>done('cancel')
+         wake=done
+         signal.addEventListener('abort',cancel,{once:true})
+         $('#checkLogin').onclick=()=>done('manual')
+         expire=setTimeout(()=>done('renew'),Math.max(500,remaining))
+         if(pending)done('scan')
+       })
+     }
+   }finally{unwatch()}
+ }
  async function connect(config,pass,id){
    state.textContent='連線中'
    exit.hidden=false;exit.textContent='取消登入'
    set('<div class="auth" role="status">正在連接 Telegram…</div>')
    abort=new AbortController()
    const signal=abort.signal
-   let wrong=false
    try{
-     const sdk=await import('./tg-sdk.js?v=0329')
+     const sdk=await import('./tg-sdk.js?v=qr2')
      if(epoch!==id)return
      const tg=client=sdk.openClient(config.apiId,config.apiHash)
      await within(tg.prepare(),15000)
@@ -99,39 +195,7 @@ function mount($){
      if(config.session){
        await within(tg.restore(config.session),15000)
      }else{
-       let first=true
-       timer=setTimeout(()=>{if(epoch===id&&first)start('未能取得 QR Code。請確認網路允許 Telegram 連線。')},30000)
-       await tg.login({
-         abortSignal:signal,
-         onUrlUpdated:(url,date)=>{
-           if(epoch!==id)return
-           first=false;clearTimeout(timer);clearTimeout(expire)
-           state.textContent='等待掃碼'
-           set('<div class="auth qr"><h3>掃描 QR Code</h3><canvas aria-label="Telegram 登入 QR Code"></canvas><p>手機 Telegram → 設定 → 裝置 → 連結桌面裝置</p><small>請勿分享或截圖。到期後自動更新。</small></div>')
-           sdk.renderCode($('canvas'),url).catch(()=>{if(epoch===id)start('QR Code 顯示失敗，請重試。')})
-           expire=setTimeout(()=>{if(id===epoch&&$('canvas')){set('<p>正在更新 QR Code…</p>');timer=setTimeout(()=>{if(epoch===id)start('QR Code 已失效，請重新連線。')},30000)}},Math.max(0,date.getTime()-Date.now()))
-         },
-         onQrScanned:()=>{if(id===epoch){clearTimeout(timer);clearTimeout(expire);set('<p>已掃描，正在驗證…</p>')}},
-         invalidPasswordCallback:()=>{wrong=true},
-         password:()=>new Promise((resolve,reject)=>{
-           if(signal.aborted)return reject(signal.reason)
-           clearTimeout(timer);clearTimeout(expire)
-           state.textContent='兩步驗證'
-           set('<div class="auth"><h3>Telegram 兩步驗證</h3><label>雲端密碼<input id="two" type="password" autocomplete="off"></label><small id="warning"></small><button id="verify">確認登入</button></div>')
-           if(wrong)$('#warning').textContent='密碼未通過，請重新輸入。'
-           const field=$('#two')
-           field.focus()
-           const cancel=()=>reject(signal.reason)
-           signal.addEventListener('abort',cancel,{once:true})
-           field.onkeydown=e=>{if(e.key==='Enter')$('#verify').click()}
-           $('#verify').onclick=()=>{
-             if(!field.value)return
-             signal.removeEventListener('abort',cancel)
-             resolve(field.value);field.value=''
-             set('<p>正在驗證…</p>')
-           }
-         })
-       })
+       await scan(tg,sdk,id,signal)
      }
      if(epoch!==id)return
      authenticated=true
@@ -150,7 +214,9 @@ function mount($){
      pass='';config=null
      if(epoch!==id)return
      exit.disabled=false
-     set('<div id="messages"></div>')
+     state.textContent='正在讀取我的最愛'
+     hint.textContent='正在向 Telegram 要求最近 20 筆訊息。'
+     set('<div id="messages">正在讀取我的最愛…</div>')
      let last=''
      async function refresh(){
        if(epoch!==id)return
@@ -177,6 +243,7 @@ function mount($){
        }catch(e){
          if(epoch!==id)return
          if(e.code===401){try{localStorage.removeItem(storageKey)}catch{}start('授權已失效，請重新掃碼。');return}
+         if(!last)$('#messages').textContent='尚未取得訊息，稍後會自動重試。'
          state.textContent='同步暫停'
          hint.textContent='無法更新，稍後會重新嘗試。'
          timer=setTimeout(refresh,Math.max(30000,(Number(e.seconds)||0)*1000))
@@ -184,7 +251,7 @@ function mount($){
      }
      refresh()
    }catch(e){
-     if(epoch===id)start(e.text==='API_ID_INVALID'?'應用程式資料無效。':e.code===420?'Telegram 暫時限制登入，請稍後再試。':'連線失敗，請檢查網路與應用程式資料後重試。')
+     if(epoch===id)start(e.message==='timeout'?'Telegram 驗證逾時，請檢查手機的裝置列表，再重新登入。':e.message==='clock'?'請確認電腦時間已自動同步，再重新登入。':e.text==='API_ID_INVALID'?'應用程式資料無效。':e.code===420?'Telegram 暫時限制登入，請稍後再試。':'連線失敗，請檢查網路與應用程式資料後重試。')
    }
  }
  exit.onclick=async()=>{
