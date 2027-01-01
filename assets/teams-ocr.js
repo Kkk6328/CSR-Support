@@ -14,8 +14,58 @@ async function asset([file,expected],signal){
  if(Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('')!==expected)throw Error('assets')
  return new Uint8Array(data)
 }
+// Find the coloured Teams bubble, then suppress wide rectangular
+// attachment previews. Keep the original crop available for review.
+function messageLayer(frame,{x,y,w,h}){
+ const layer=document.createElement('canvas')
+ layer.width=w;layer.height=h
+ const ctx=layer.getContext('2d')
+ ctx.drawImage(frame,x,y,w,h,0,0,w,h)
+ const img=ctx.getImageData(0,0,w,h),p=img.data
+ const purple=i=>p[i+2]-p[i+1]>43&&p[i+2]-p[i]>32&&p[i+2]>115
+ let count=0,sum=0
+ const rows=new Uint32Array(h)
+ for(let i=0;i<p.length;i+=4)if(purple(i)){
+   count++;sum+=p[i+1];rows[Math.floor(i/(4*w))]++
+ }
+ if(count<w*h*.24)return null
+ // Only filter a single bubble. Mixed selections use normal OCR.
+ const first=rows.findIndex(n=>n>w*.12),last=rows.findLastIndex(n=>n>w*.12)
+ if(first>h*.13||last<h*.86)return null
+ const base=sum/count
+ const bands=[]
+ for(let r=0;r<h;r++){
+   let length=0,longest=0
+   for(let j=0;j<w;j++){
+     const i=4*(r*w+j)
+     length=p[i+1]>base+65?length+1:0
+     longest=Math.max(length,longest)
+   }
+   if(longest<Math.max(40,w*.15))continue
+   const last=bands.at(-1)
+   if(last&&r-last.end<6)last.end=r
+   else bands.push({start:r,end:r})
+ }
+ const images=bands.filter(b=>b.end-b.start>=20)
+ if(!images.length||images.some(b=>b.end>h*.91))return null
+ for(let r=first;r<=last;r++){
+   if(rows[r]<w*.09&&!images.some(b=>r>=b.start-2&&r<=b.end+2))return null
+ }
+ const mask=new Uint8Array(h)
+ for(const b of images)mask.fill(1,Math.max(0,b.start-2),b.end+3)
+ for(let r=0;r<h;r++){
+   const skip=mask[r]||rows[r]<w*.09
+   for(let j=0;j<w;j++){
+     const i=4*(r*w+j)
+     const v=skip?255:255-(p[i+1]-base-10)*2.25
+     p[i]=p[i+1]=p[i+2]=v
+   }
+ }
+ ctx.putImageData(img,0,0)
+ return {layer,skipped:images.length>0}
+}
 async function prepare(frame,{x,y,w,h}){
- const k=Math.min(3,3200/Math.max(w,h),Math.sqrt(5100000/(w*h)))
+ const k=Math.min(4,3200/Math.max(w,h),Math.sqrt(5100000/(w*h)))
  const c=document.createElement('canvas')
  c.width=Math.round(w*k)+32;c.height=Math.round(h*k)+32
  const ctx=c.getContext('2d')
@@ -33,7 +83,7 @@ async function prepare(frame,{x,y,w,h}){
  c.width=0
  return new Uint8Array(await blob.arrayBuffer())
 }
-export async function recognize(frame,box,signal,notice){
+export async function recognize(frame,box,signal,notice,filter=true,onFilter=()=>{}){
  const [core,script,zh,en]=await Promise.all(files.map(f=>asset(f,signal)))
  signal.throwIfAborted()
  const url=URL.createObjectURL(new Blob([core,'\n;',script],{type:'text/javascript'}))
@@ -58,7 +108,9 @@ export async function recognize(frame,box,signal,notice){
    await rpc('loadLanguage',{langs:[{code:'chi_tra',data:zh},{code:'eng',data:en}],options:{cacheMethod:'none',gzip:true}})
    await rpc('initialize',{langs:'chi_tra+eng',oem:1,config:{}})
    await rpc('setParameters',{params:{tessedit_pageseg_mode:'6',user_defined_dpi:'300'}})
-   const image=await prepare(frame,box)
+   const clean=filter&&messageLayer(frame,box)
+   onFilter(!!clean)
+   const image=clean?await prepare(clean.layer,{...box,x:0,y:0}):await prepare(frame,box)
    const result=await rpc('recognize',{image,options:{},output:{text:true}})
    return result.text.trim().replace(/([\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff])/g,'$1')
  }finally{worker?.terminate();URL.revokeObjectURL(url)}
