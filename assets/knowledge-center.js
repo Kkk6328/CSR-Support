@@ -1,4 +1,4 @@
-import {desk} from './telegram-desk.js?v=1'
+import {desk} from './telegram-desk.js?v=2'
 // Only encrypted credentials and an optional session are persisted, never chat history.
 const fileLimit=50*1024*1024
 const autoImageLimit=10*1024*1024
@@ -734,7 +734,7 @@ if (host) {
   <main><nav><h3>Telegram</h3><div id="cloud"></div><button id="personal" hidden>取消登入</button><small>Teams 尚未串接</small></nav>
   <i id="left"></i><article></article><i id="right"></i>
   <aside><h3>AI 工作面板</h3><div id="desk"></div><p id="localInfo"></p>
-  <small>僅「我的最愛」可傳送。其他對話唯讀。本機分析不會傳送至正式日誌。</small>
+  <small>僅「我的最愛」可傳送。其他對話唯讀。日誌需確認後才帶入。</small>
   <b>登入與隱私</b><p>請確認網址為 kkk6328.github.io。掃碼會授權 Telegram 帳號登入，傳送範圍由本頁程式限制。</p>
   <small>共用電腦請勿保留登入。離開前請按「登出 Telegram」。關閉分頁會停止更新，無法代替登出。</small></aside></main></div>`
   const $ = s => root.querySelector(s)

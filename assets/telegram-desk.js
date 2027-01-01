@@ -42,26 +42,60 @@ export function analyze(rows){
   analysis:['分類建議：'+category,'問題摘錄：'+line(issue),'本帳號回覆／紀錄：'+(handled.map(line).join('\n')||'未選取'),
    '最後一則：'+line(rows.at(-1)),'待追蹤線索：'+(follow.map(line).join('\n')||'請人工確認')].join('\n\n')}
 }
+function transfer(draft,signal,report){
+ const origin='https://workspace.pworker168.com'
+ const key=crypto.randomUUID().replaceAll('-','')
+ const tab=window.open(origin+'/work/log-new.html#tg-import='+key,'_blank')
+ if(!tab){report('請允許彈出視窗後再試。');return}
+ let sent=false,disposed=false
+ const finish=msg=>{
+   if(disposed)return
+   disposed=true
+   clearInterval(poll);clearTimeout(timeout)
+   window.removeEventListener('message',receive)
+   signal.removeEventListener('abort',cancel)
+   if(msg)report(msg)
+ }
+ const cancel=()=>finish('')
+ function receive(e){
+   if(e.source!==tab||e.origin!==origin||e.data?.key!==key)return
+   if(e.data.type==='tg:ready'&&!sent){
+     sent=true
+     tab.postMessage({type:'tg:draft',key,draft},origin)
+     report('請到日誌分頁確認帶入。',true)
+   }else if(e.data.type==='tg:busy')finish('無法帶入，請確認新增權限、表單欄位及是否已有編輯中的日誌。')
+   else if(sent&&e.data.type==='tg:cancel')finish('已取消帶入。')
+   else if(sent&&e.data.type==='tg:filled')finish('已帶入新增表單，尚未儲存。請確認客戶、分類和接洽者。')
+ }
+ const poll=setInterval(()=>{
+   if(tab.closed)return finish('日誌分頁已關閉。')
+   if(!sent)tab.postMessage({type:'tg:ping',key},origin)
+ },500)
+ const timeout=setTimeout(()=>finish('未收到帶入確認。請查看日誌分頁，若要登入，登入後再試。'),120000)
+ signal.addEventListener('abort',cancel,{once:true})
+ window.addEventListener('message',receive)
+ report('正在等候日誌分頁，請確認已登入 OP 帳號。',true)
+}
 export function desk({article,panel,self,chat,tg,refresh,fail,signal}){
  const picked=new Map()
  let reply,editor,busy=false,revision
- panel.innerHTML=`<b>Telegram · 日誌分析</b><p class="picked"></p>
- <label class="consent"><input type="checkbox"> 我已取得本次所選內容所有相關人員的明確、知情且持續有效的同意，可在本機分析。</label>
+ panel.innerHTML=`<b>Telegram → 客服日誌</b><p class="picked"></p>
+ <label class="consent"><input type="checkbox"> 我已取得本次所選內容所有相關人員的明確、知情且持續有效的同意，可分析並帶入公司日誌。</label>
  <button class="analyze" disabled>本機 AI 分析</button> <button class="reset">清除選取</button>
  <small>自動分類及摘錄原句，不上傳至 AI 服務。附件只列檔名。切換對話會清除選取及結果。</small>
  <div class="result" hidden><label>分類<select></select></label><label>問題描述<textarea rows="3"></textarea></label>
  <label>AI 分析<textarea rows="7"></textarea></label><label>總結<textarea rows="4"></textarea></label>
- <label>所選對話（可遮蔽個資）<textarea rows="5"></textarea></label>
- <p role="status"></p></div>`
+ <label>帶入的對話（可遮蔽個資）<textarea rows="5"></textarea></label>
+ <button id="log">帶入客服日誌</button><p role="status"></p></div>`
  const q=s=>panel.querySelector(s)
- const agree=q('input'),run=q('.analyze'),result=q('.result'),status=q('[role=status]')
+ const agree=q('input'),run=q('.analyze'),result=q('.result'),log=q('#log'),status=q('[role=status]')
  for(const c of [...categories.map(x=>x[0]),'資訊','前端 (技術)','後端 (技術)','待定(請勿濫用)'])q('select').add(new Option(c,c))
  const fields=[...panel.querySelectorAll('textarea')]
  function reset(){
    revision?.abort()
    revision=new AbortController()
    q('.picked').textContent=picked.size?'已選 '+picked.size+' 則（最多 40 則）':'勾選訊息旁的「選取」開始'
-   agree.checked=false;run.disabled=true;result.hidden=true;status.textContent=''
+   agree.checked=false;run.disabled=true;result.hidden=true;log.disabled=false;status.textContent=''
    q('select').disabled=false;fields.forEach(f=>{f.value='';f.disabled=false})
  }
  reset()
@@ -79,7 +113,17 @@ export function desk({article,panel,self,chat,tg,refresh,fail,signal}){
    q('select').value=a.category
    fields.forEach((f,i)=>f.value=[a.issue,a.analysis,a.summary,transcript][i])
    result.hidden=false
-   status.textContent='僅在此分頁顯示，尚未連接正式日誌。'
+   status.textContent='請檢查各欄並移除敏感資料。按下帶入後會將本次選取的時間、對話與分析欄位傳至 workspace.pworker168.com 的新增日誌，仍需手動儲存。'
+ }
+ log.onclick=()=>{
+   if(signal.aborted||!agree.checked||result.hidden||log.disabled)return
+   const [issue,analysis,summary,conversation]=fields.map(f=>f.value.trim())
+   if(fields.some(f=>!f.value.trim()||f.value.length>24000)){status.textContent='欄位須填寫，單欄最多 24,000 字。';return}
+   const customer=chat.kind==='群組'&&conversation.split('\n')[0]==='Telegram · '+chat.title?chat.title:''
+   transfer({issue,analysis,summary,conversation,date,customer,category:q('select').value},revision.signal,(msg,waiting=false)=>{
+     status.textContent=msg;log.disabled=waiting
+     for(const control of [...fields,q('select'),run])control.disabled=waiting
+   })
  }
  if(self){
    editor=document.createElement('div')
