@@ -1,3 +1,4 @@
+import {desk} from './telegram-desk.js?v=1'
 // Only encrypted credentials and an optional session are persisted, never chat history.
 const fileLimit=50*1024*1024
 const autoImageLimit=10*1024*1024
@@ -33,8 +34,9 @@ function browse($,tg,notice,invalid){
  const chats=new Map([['self',self]]),urls=new Set()
  let filter='全部',selected=self,gen=0,dead=false,round=0,timer,listTimer,waiting=false,hold=0
  const elem=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e}
- let observer
+ let observer,session
  const release=()=>{
+   session?.abort()
    observer?.disconnect()
    article.querySelectorAll('#messages section').forEach(card=>card.dispose?.())
    for(const url of urls)URL.revokeObjectURL(url);urls.clear()
@@ -309,6 +311,9 @@ function browse($,tg,notice,invalid){
    article.innerHTML='<h3 id="chatTitle"></h3><div id="stream"><button id="older" hidden>載入較早訊息</button><div id="messages"></div></div><small id="msgInfo" role="status">載入中…</small>'
    $('#chatTitle').textContent=c.title
    const stream=$('#stream'),list=$('#messages'),info=$('#msgInfo'),older=$('#older')
+   session=new AbortController()
+   const savedOnly=c.key==='self'&&c.kind==='最愛'
+   const actions=desk({article,panel:$('#desk'),self:savedOnly,chat:c,tg,refresh,fail:failure,signal:session.signal})
    const queue=new Set()
    let active=0
    function pump(){
@@ -345,7 +350,7 @@ function browse($,tg,notice,invalid){
        if(!previous){
          for(const [id,item] of items){
            if((rows.length<40||id>=rows[0].id)&&!seen.has(id)){
-             item.node.dispose?.();item.node.remove();items.delete(id)
+             actions.remove(id);item.node.dispose?.();item.node.remove();items.delete(id)
            }
          }
        }
@@ -356,6 +361,8 @@ function browse($,tg,notice,invalid){
          card.dataset.id=m.id
          card.classList.toggle('op',!!m.out)
          card.append(elem('small',(m.sender?m.sender+' · ':'')+stamp(m.date)),document.createTextNode(m.text))
+         if(old)actions.remove(m.id)
+         actions.decorate(card,m)
          if(m.name)fileButton(m,card,version)
          if(old){old.node.dispose?.();old.node.replaceWith(card)}
          else list.insertBefore(card,[...list.children].find(n=>Number(n.dataset.id)>m.id)||null)
@@ -365,7 +372,7 @@ function browse($,tg,notice,invalid){
        if(previous)stream.scrollTop=top+stream.scrollHeight-height
        else if(follow)stream.scrollTop=stream.scrollHeight
        first=false
-       status.textContent='Telegram · 唯讀'
+       status.textContent=savedOnly?'僅傳到我的最愛':'Telegram · 唯讀'
        info.textContent=(items.size?'更新於 '+new Date().toLocaleTimeString('zh-TW'):'沒有訊息')+' · 不發送已讀回條'
        hint.textContent=notice+'目前對話約每 8 秒更新，清單約每 20 秒更新。自動顯示可用縮圖，點圖放大。單檔上限 50 MB。超過 10 MB 的圖片需點選才載入原圖。'
      }catch(e){
@@ -552,7 +559,7 @@ function mount($){
    abort=new AbortController()
    const signal=abort.signal
    try{
-     const sdk=await import('./tg-sdk.js?v=video1')
+     const sdk=await import('./tg-sdk.js?v=saved1')
      if(epoch!==id)return
      const tg=client=sdk.openClient(config.apiId,config.apiHash)
      await within(tg.prepare(),15000)
@@ -672,6 +679,23 @@ if (host) {
   #chats em{border-radius:20px;align-self:center;background:#136ab1;color:white;font:600 12px/20px system-ui;min-width:20px;padding:0 4px;text-align:center}
   .filters{display:flex;gap:4px;flex-wrap:wrap}.filters button{width:auto;padding:3px 7px;font-size:13px}
   .filters button.active{box-shadow:none;background:#1568ab;color:white}
+  #desk [hidden],.composer [hidden]{display:none!important}
+  .composer{flex:none;border-top:1px solid #91a4b54a;padding-top:6px}
+  .composer textarea{resize:vertical;min-height:44px;max-height:100px;margin:4px 0}
+  .composer>div,.msgTools{display:flex;align-items:center;gap:8px;justify-content:space-between}
+  .composer input{min-width:0;flex:1}
+  .composer .quote{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .composer .send,#desk .analyze:not(:disabled){background:#14639e;color:white}
+  #messages .msgTools button{margin:0;padding:2px 8px;background:transparent;color:inherit;border-color:#8099ab77}
+  .msgTools{font-size:13px;margin:0 0 5px}
+  .msgTools label,#desk .consent{cursor:pointer;font-size:14px;font-weight:400}
+  #desk .consent{display:block;margin:10px 0}
+  #desk select{max-width:100%;background:#f2f6fb;color:#17354e}
+  #desk textarea{font-weight:400}
+  #desk button{margin:4px 3px 8px 0}
+  #desk small{margin:0 0 12px}
+  .result{padding-top:10px;border-top:1px solid #8099ab55}
+  article:has(.composer){gap:6px}
   #personal{margin-top:auto;text-align:center;flex:none}
   #stream{overflow:auto;min-height:0;flex:1;overflow-anchor:none;scrollbar-width:thin}
   #chatTitle{overflow-wrap:anywhere;margin:0}#messages section{margin:0 0 10px;padding:10px 14px;max-width:90%}
@@ -709,9 +733,9 @@ if (host) {
   <div class="panel" role="region" aria-label="通訊中心"><header><strong>通訊中心</strong><span role="status">尚未登入</span><button id="toggle" aria-expanded="true">收合 AI</button><button id="collapse" aria-expanded="true">收合</button></header>
   <main><nav><h3>Telegram</h3><div id="cloud"></div><button id="personal" hidden>取消登入</button><small>Teams 尚未串接</small></nav>
   <i id="left"></i><article></article><i id="right"></i>
-  <aside><h3>AI 工作面板</h3><b>個人唯讀測試</b><p id="localInfo"></p>
-  <small>不發送訊息、不將對話送入 AI，不寫入客服日誌。</small>
-  <b>登入與隱私</b><p>請確認網址為 kkk6328.github.io。掃碼會授權 Telegram 帳號登入，唯讀範圍由本頁程式限制。</p>
+  <aside><h3>AI 工作面板</h3><div id="desk"></div><p id="localInfo"></p>
+  <small>僅「我的最愛」可傳送。其他對話唯讀。本機分析不會傳送至正式日誌。</small>
+  <b>登入與隱私</b><p>請確認網址為 kkk6328.github.io。掃碼會授權 Telegram 帳號登入，傳送範圍由本頁程式限制。</p>
   <small>共用電腦請勿保留登入。離開前請按「登出 Telegram」。關閉分頁會停止更新，無法代替登出。</small></aside></main></div>`
   const $ = s => root.querySelector(s)
   mount($)
