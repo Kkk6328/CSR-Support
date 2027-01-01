@@ -183,6 +183,50 @@ function browse($,tg,notice,invalid){
      observer.observe(preview)
    }
    if(!m.load){card.append(elem('small',label+'（原檔請在 Telegram 開啟）'));return}
+   const ext=m.name.split('.').pop().toLowerCase()
+   if(!m.image&&/^(pdf|txt|log|csv|tsv|md|json|xml|docx|xlsx)$/.test(ext)){
+     const open=elem('button','預覽 · '+label)
+     open.className='openFile'
+     open.onclick=async()=>{
+       if(!live()||delay())return
+       const dialog=elem('dialog',''),bar=elem('div',''),close=elem('button','關閉')
+       const content=elem('div','正在讀取附件…')
+       dialog.className='attachment'
+       dialog.setAttribute('aria-label',m.name)
+       bar.append(elem('strong',m.name),close)
+       dialog.append(bar,content)
+       const request=new AbortController()
+       const cancel=()=>request.abort()
+       controller.signal.addEventListener('abort',cancel,{once:true})
+       let objectUrl
+       close.onclick=()=>dialog.close()
+       dialog.onclose=()=>{
+         cancel()
+         controller.signal.removeEventListener('abort',cancel)
+         if(objectUrl){URL.revokeObjectURL(objectUrl);owned.delete(objectUrl);urls.delete(objectUrl)}
+         dialog.remove()
+       }
+       card.append(dialog);dialog.showModal()
+       try{
+         const [{render},data]=await Promise.all([import('./attachment-preview.js?v=1'),m.load(request.signal)])
+         if(!live()||!dialog.open)return
+         if(!data.byteLength||data.byteLength>10485760)throw Error('invalid')
+         content.replaceChildren()
+         await render(content,data,ext,type=>{
+           objectUrl=URL.createObjectURL(new Blob([data],{type}))
+           urls.add(objectUrl);owned.add(objectUrl)
+           return objectUrl
+         })
+       }catch(e){
+         if(live()&&dialog.open){
+           failure(e)
+           content.textContent='無法預覽。請確認檔案未加密、格式正確且內容未超過預覽限制，或關閉後再試。'
+         }
+       }
+     }
+     card.append(open)
+     if(m.thumb)preview.onclick=()=>open.click()
+   }
    action.onclick=async()=>{
      if(delay())return
      action.disabled=true;const title=(m.image?'查看原圖 · ':'下載 · ')+label
@@ -582,6 +626,20 @@ if (host) {
   #messages :is(img,a,button){display:block;max-width:100%;margin-top:6px;white-space:normal;overflow-wrap:anywhere}
   #messages .preview{width:248px;height:165px;padding:0;overflow:hidden;background:#819aba15;border:1px solid #819aba42;color:inherit;cursor:zoom-in}
   #messages .preview img{width:100%;height:100%;object-fit:contain;margin:0}
+  #messages button.openFile{background:#1169aa;color:white;border:0}
+  .attachment{width:min(94vw,1100px);height:86vh;max-width:96vw;max-height:92dvh;padding:0;border:0;border-radius:14px;color:#182d47;background:#fff;white-space:normal}
+  .attachment[open]{display:flex;flex-direction:column}
+  .attachment::backdrop{background:#061424bb}
+  .attachment>div:first-child{display:flex;align-items:center;justify-content:space-between;background:#163452;color:white;gap:12px;padding:10px 16px}
+  .attachment strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  #messages .attachment button{margin:0;flex:none;background:white;color:#163452}
+  .attachment>div:last-child{flex:1;min-height:0;overflow:auto;padding:14px}
+  .attachment object{border:none;width:100%;height:100%}
+  .attachment pre{font:15px/1.7 system-ui;white-space:pre-wrap;overflow-wrap:anywhere}
+  .attachment table{border-collapse:collapse;min-width:100%;font-size:14px}
+  .attachment td{vertical-align:top;white-space:pre-wrap;border:1px solid #d8e1eb;padding:7px;min-width:105px;max-width:360px;overflow-wrap:anywhere}
+  .attachment tr:nth-child(odd){background:#f1f6fb}
+  #messages .attachment :is(select,small){display:block;background:white;color:#284a6a;margin-bottom:8px}
   .viewer{padding:12px;border:0;border-radius:12px;background:#142437;max-width:96vw;max-height:96vh}
   .viewer::backdrop{background:#061424cc}
   #messages .viewer img{max-height:80vh;max-width:88vw;object-fit:contain;cursor:zoom-out}
