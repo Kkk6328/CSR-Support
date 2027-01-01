@@ -97,9 +97,10 @@ export async function render(box,data,ext,url){
   if(ext==='pdf'){
     if(!navigator.pdfViewerEnabled){box.textContent='此瀏覽器未啟用 PDF 閱讀器，請改用支援 PDF 預覽的瀏覽器。';return}
     if(new TextDecoder().decode(data.slice(0,5))!=='%PDF-')throw Error('invalid')
-    const frame=node('iframe')
+    const frame=node('object','此瀏覽器無法顯示 PDF，請確認已啟用內建閱讀器。')
+    frame.type='application/pdf'
     frame.title='PDF 預覽'
-    frame.src=url('application/pdf')
+    frame.data=url('application/pdf')
     box.append(frame)
   }else if(ext==='xlsx'||ext==='docx')await office(box,data,ext)
   else if(ext==='csv'||ext==='tsv')showTable(box,csv(plain(data),ext==='tsv'?'\t':','))
