@@ -187,19 +187,31 @@ function browse($,tg,notice,invalid){
    }
    if(!m.load){card.append(elem('small',label+(m.size>fileLimit?'（超過 50 MB，原檔請在 Telegram 開啟）':'（原檔請在 Telegram 開啟）')));return}
    const ext=m.name.split('.').pop().toLowerCase()
-   if(!m.image&&/^(pdf|txt|log|csv|tsv|md|json|xml|docx|xlsx)$/.test(ext)){
-     const open=elem('button','預覽 · '+label)
+   const types=new Map([['mp4','video/mp4'],['m4v','video/mp4'],['mov','video/quicktime'],['webm','video/webm'],['ogv','video/ogg'],['mkv','video/x-matroska']])
+   const video=types.get(ext)||(/^video\/[a-z0-9.+-]+$/.test(m.video)?m.video:null)
+   if(!m.image&&(video||/^(pdf|txt|log|csv|tsv|md|json|xml|docx|xlsx)$/.test(ext))){
+     const open=elem('button',(video?'▶ 播放影片 · ':'預覽 · ')+label)
      open.className='openFile'
      open.onclick=async()=>{
        if(!live()||delay())return
        const dialog=elem('dialog',''),bar=elem('div',''),close=elem('button','關閉')
-       const content=elem('div','正在讀取附件…')
-       dialog.className='attachment'
+       const content=elem('div',video?'正在載入影片…':'正在讀取附件…')
+       dialog.className=video?'attachment cinema':'attachment'
        dialog.setAttribute('aria-label',m.name)
        bar.append(elem('strong',m.name),close)
        dialog.append(bar,content)
        const request=new AbortController()
-       const cancel=()=>request.abort()
+       let player
+       const cancel=()=>{
+         if(request.signal.aborted)return
+         request.abort()
+         if(player){
+           player.onerror=player.onplaying=null
+           player.pause()
+           player.removeAttribute('src')
+           player.load()
+         }
+       }
        controller.signal.addEventListener('abort',cancel,{once:true})
        let objectUrl
        close.onclick=()=>dialog.close()
@@ -211,10 +223,37 @@ function browse($,tg,notice,invalid){
        }
        card.append(dialog);dialog.showModal()
        try{
-         const [{render},data]=await Promise.all([import('./attachment-preview.js?v=1'),m.load(request.signal)])
+         const [module,data]=await Promise.all([video?null:import('./attachment-preview.js?v=1'),m.load(request.signal)])
          if(!live()||!dialog.open)return
          if(!data.byteLength||data.byteLength>fileLimit)throw Error('invalid')
          content.replaceChildren()
+         const makeUrl=type=>{
+           objectUrl=URL.createObjectURL(new Blob([data],{type}))
+           urls.add(objectUrl);owned.add(objectUrl)
+           return objectUrl
+         }
+         if(video){
+           player=elem('video','')
+           player.controls=true
+           player.playsInline=true
+           player.setAttribute('aria-label',m.name)
+           player.setAttribute('controlslist','nodownload noremoteplayback')
+           player.disableRemotePlayback=true
+           const info=elem('small','正在準備播放…')
+           info.setAttribute('role','status')
+           content.append(player,info)
+           player.onplaying=()=>{info.textContent=''}
+           player.onerror=()=>{
+             info.textContent='此瀏覽器無法播放這部影片，請改用 Telegram 開啟。'
+           }
+           player.src=makeUrl(video)
+           player.play().catch(e=>{
+             if(!request.signal.aborted&&dialog.open&&!player.error){
+               info.textContent=e.name==='NotAllowedError'?'請點播放器中的播放鍵。':'播放失敗，請改用 Telegram 開啟。'
+             }
+           })
+           return
+         }
          // Bound text decoding independently of the original download size.
          const textOnly=!['pdf','docx','xlsx'].includes(ext)
          let end=textOnly?Math.min(data.byteLength,2*1024*1024):data.byteLength
@@ -224,11 +263,7 @@ function browse($,tg,notice,invalid){
          }
          const sample=end<data.byteLength?data.subarray(0,end):data
          if(sample!==data)content.append(elem('small','大型文字檔只預覽開頭部分，下載可取得完整內容。'))
-         await render(content,sample,ext,type=>{
-           objectUrl=URL.createObjectURL(new Blob([data],{type}))
-           urls.add(objectUrl);owned.add(objectUrl)
-           return objectUrl
-         })
+         await module.render(content,sample,ext,makeUrl)
        }catch(e){
          if(live()&&dialog.open){
            failure(e)
@@ -517,7 +552,7 @@ function mount($){
    abort=new AbortController()
    const signal=abort.signal
    try{
-     const sdk=await import('./tg-sdk.js?v=files50')
+     const sdk=await import('./tg-sdk.js?v=video1')
      if(epoch!==id)return
      const tg=client=sdk.openClient(config.apiId,config.apiHash)
      await within(tg.prepare(),15000)
@@ -652,6 +687,10 @@ if (host) {
   .attachment strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   #messages .attachment button{margin:0;flex:none;background:white;color:#163452}
   .attachment>div:last-child{flex:1;min-height:0;overflow:auto;padding:14px}
+  .cinema>div:last-child{display:flex;flex-direction:column;justify-content:center;align-items:center;background:#09121f;color:white}
+  .cinema video{width:100%;min-height:0;flex:1;object-fit:contain}
+  #messages .cinema small{color:white;background:transparent;margin:8px 0 0}
+  #messages .cinema small:empty{display:none}
   .attachment object{border:none;width:100%;height:100%}
   .attachment pre{font:15px/1.7 system-ui;white-space:pre-wrap;overflow-wrap:anywhere}
   .attachment table{border-collapse:collapse;min-width:100%;font-size:14px}
