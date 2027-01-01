@@ -1,4 +1,4 @@
-import {desk} from './telegram-desk.js?v=2'
+import {desk} from './telegram-desk.js?v=3'
 // Only encrypted credentials and an optional session are persisted, never chat history.
 const fileLimit=50*1024*1024
 const autoImageLimit=10*1024*1024
@@ -399,10 +399,22 @@ function mountTeams($){
  const panel=$('.panel'),switcher=$('#switchChat'),view=$('#teamsView')
  const video=$('#teamsVideo'),start=$('#chooseTab'),stop=$('#stopTab'),expand=$('#expandTab')
  const intro=$('#teamsIntro'),message=$('#teamsNotice'),stage=$('#teamsStage')
- let epoch=0,stream=null
+ const crop=$('#cropTab')
+ let epoch=0,stream=null,closeReview
+ crop.onclick=async()=>{
+   const version=epoch
+   crop.disabled=true
+   try{
+     const {review}=await import('./teams-review.js?v=1')
+     if(version!==epoch||!stream)return
+     closeReview=review(stage,video)
+   }catch{message.textContent='無法載入框選工具，請重新整理。'}
+   finally{crop.disabled=false}
+ }
  const halt=s=>s?.getTracks().forEach(t=>t.stop())
  function reset(note=''){
    epoch++
+   closeReview?.();closeReview=null;crop.hidden=true
    const old=stream
    stream=null
    video.pause()
@@ -468,6 +480,7 @@ function mountTeams($){
      expand.hidden=!document.fullscreenEnabled
      message.textContent='正在載入分頁…'
      await video.play()
+     if(version===epoch)crop.hidden=false
      if(version===epoch&&!track.muted)message.textContent='分頁顯示中 · 僅限本機'
    }catch(e){
      if(version!==epoch){halt(next);return}
@@ -842,6 +855,25 @@ if (host) {
   #teamsView #stopTab{background:#9d3342;border-color:#c05a69}
   .teamsFoot{padding:6px 14px;text-align:center}
   @container(max-width:520px){#switchChat{font-size:12px;padding:5px}#teamsIntro{padding:10px}.teamsBar{gap:4px}.tabIcon{display:none}#teamsView button,.teamsActions a{padding:5px 8px}}
+  #teamsView #cropTab,#teamsView .teamsReview :is(.run,.importLog){background:#5556ba;color:white;border-color:#7677d6}
+  .teamsReview{width:min(96vw,1680px);height:92vh;max-width:98vw;max-height:96dvh;background:#101c30;color:white;padding:0;border:0;border-radius:14px;overflow:hidden}
+  .teamsReview[open]{display:flex;flex-direction:column}
+  .teamsReview::backdrop{background:#050e20cb}
+  .reviewTop,.commands{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+  .reviewTop{padding:10px 18px;background:#1e3351}
+  .reviewBody{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(315px,30%)}
+  .capture,.audit{padding:16px;overflow:auto}
+  .snapshot{position:relative;overflow:hidden;margin:12px 0;border-radius:5px}
+  .snapshot canvas{display:block;width:100%;touch-action:none;cursor:crosshair}
+  .bounds{position:absolute;pointer-events:none;border:2px solid #41e9e8;background:#00d5ff0f;box-shadow:0 0 0 100vmax #030b1c83}
+  .commands{margin-bottom:10px}
+  .audit{background:#f5f7fc;color:#162947}
+  .audit label{display:block;font-weight:600;font-size:14px}
+  .audit :is(input,select,textarea){display:block;font:400 15px/1.5 system-ui;color:#182b45;background:white;border:1px solid #bbc9dc;border-radius:7px;padding:8px;width:100%;margin:4px 0 12px}
+  #teamsView .audit small{color:#455c76}
+  .audit button{width:100%;margin:6px 0 12px}
+  .reviewNote{padding:10px 18px;background:#183c53;color:#d6f6ff}
+  @container(max-width:820px){.reviewBody{display:block;overflow:auto}.capture,.audit{overflow:visible}.reviewTop{padding:6px 10px}.reviewNote{font-size:13px}}
   </style>
   <div class="panel" role="region" aria-label="通訊中心"><header><strong>通訊中心</strong><span role="status">尚未登入</span><button id="switchChat" aria-pressed="false" aria-controls="teamsView">Teams 分頁</button><button id="toggle" aria-expanded="true">收合 AI</button><button id="collapse" aria-expanded="true">收合</button></header>
   <main><nav><h3>Telegram</h3><div id="cloud"></div><button id="personal" hidden>取消登入</button></nav>
@@ -860,9 +892,9 @@ if (host) {
         <small>整個分頁會跟著畫面更新，無法辨識帳號或聊天對象。請勿選取登入頁或客戶對話。</small>
       </div>
       <video id="teamsVideo" muted playsinline disablepictureinpicture disableremoteplayback aria-label="所選分頁即時畫面"></video>
-      <div class="teamsBar"><output id="teamsNotice" aria-live="polite"></output><button id="expandTab" hidden>全螢幕</button><button id="stopTab" hidden>停止顯示</button></div>
+      <div class="teamsBar"><output id="teamsNotice" aria-live="polite"></output><button id="cropTab" hidden>框選訊息</button><button id="expandTab" hidden>全螢幕</button><button id="stopTab" hidden>停止顯示</button></div>
     </div>
-    <small class="teamsFoot">只顯示畫面，不收音、不錄影、不上傳。請在 Teams 原分頁操作，切換聊天前先停止顯示。</small>
+    <small class="teamsFoot">分頁僅在本機顯示。按「框選訊息」辨識文字，不收音、不上傳截圖。請在 Teams 原分頁操作，切換聊天前先停止顯示。</small>
   </div>
 </div>`
   const $ = s => root.querySelector(s)
