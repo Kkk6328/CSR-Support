@@ -634,7 +634,7 @@ if (host) {
   .attachment strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   #messages .attachment button{margin:0;flex:none;background:white;color:#163452}
   .attachment>div:last-child{flex:1;min-height:0;overflow:auto;padding:14px}
-  .attachment iframe{border:none;width:100%;height:100%}
+  .attachment object{border:none;width:100%;height:100%}
   .attachment pre{font:15px/1.7 system-ui;white-space:pre-wrap;overflow-wrap:anywhere}
   .attachment table{border-collapse:collapse;min-width:100%;font-size:14px}
   .attachment td{vertical-align:top;white-space:pre-wrap;border:1px solid #d8e1eb;padding:7px;min-width:105px;max-width:360px;overflow-wrap:anywhere}
