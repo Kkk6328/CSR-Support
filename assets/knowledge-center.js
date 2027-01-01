@@ -1,4 +1,4 @@
-import {desk} from './telegram-desk.js?v=2'
+import {desk} from './telegram-desk.js?v=3'
 // Only encrypted credentials and an optional session are persisted, never chat history.
 const fileLimit=50*1024*1024
 const autoImageLimit=10*1024*1024
@@ -394,6 +394,109 @@ function browse($,tg,notice,invalid){
  }
 }
 
+// Local display only. The browser owns the picker; a tab's origin cannot be verified here.
+function mountTeams($){
+ const panel=$('.panel'),switcher=$('#switchChat'),view=$('#teamsView')
+ const video=$('#teamsVideo'),start=$('#chooseTab'),stop=$('#stopTab'),expand=$('#expandTab')
+ const intro=$('#teamsIntro'),message=$('#teamsNotice'),stage=$('#teamsStage')
+ const crop=$('#cropTab')
+ let epoch=0,stream=null,closeReview
+ crop.onclick=async()=>{
+   const version=epoch
+   crop.disabled=true
+   try{
+     const {review}=await import('./teams-review.js?v=1')
+     if(version!==epoch||!stream)return
+     closeReview=review(stage,video)
+   }catch{message.textContent='無法載入框選工具，請重新整理。'}
+   finally{crop.disabled=false}
+ }
+ const halt=s=>s?.getTracks().forEach(t=>t.stop())
+ function reset(note=''){
+   epoch++
+   closeReview?.();closeReview=null;crop.hidden=true
+   const old=stream
+   stream=null
+   video.pause()
+   video.srcObject=null
+   halt(old)
+   if(document.fullscreenElement&&stage.matches(':fullscreen'))document.exitFullscreen().catch(()=>{})
+   stop.hidden=expand.hidden=true
+   intro.hidden=start.hidden=start.disabled=false
+   message.textContent=note
+ }
+ function select(enabled){
+   if(!enabled)reset()
+   view.hidden=!enabled
+   panel.classList.toggle('teamsMode',enabled)
+   switcher.textContent=enabled?'返回 Telegram':'Teams 分頁'
+   switcher.setAttribute('aria-pressed',String(enabled))
+   if(enabled&&(!isSecureContext||!navigator.mediaDevices?.getDisplayMedia)){
+     start.disabled=true
+     message.textContent='這個瀏覽器不支援分頁分享，請用電腦版 Chrome 或 Edge 開啟。'
+   }
+ }
+ switcher.onclick=()=>select(view.hidden)
+ stop.onclick=()=>reset('已停止顯示。')
+ expand.hidden=true
+ expand.onclick=async()=>{
+   try{
+     if(stage.matches(':fullscreen'))await document.exitFullscreen()
+     else await stage.requestFullscreen()
+   }catch{message.textContent='無法全螢幕，請在原分頁查看。'}
+ }
+ document.addEventListener('fullscreenchange',()=>{
+   expand.textContent=stage.matches(':fullscreen')?'退出全螢幕':'全螢幕'
+ })
+ start.onclick=async()=>{
+   if(start.disabled||view.hidden||stream)return
+   const version=++epoch
+   start.disabled=true
+   message.textContent='請在瀏覽器選擇 Teams 分頁，按「分享」。'
+   let next
+   try{
+     next=await navigator.mediaDevices.getDisplayMedia({
+       video:{displaySurface:'browser',frameRate:{ideal:15,max:30}},
+       audio:false,monitorTypeSurfaces:'exclude',selfBrowserSurface:'exclude',
+       surfaceSwitching:'exclude',preferCurrentTab:false
+     })
+     if(version!==epoch){halt(next);return}
+     const [track]=next.getVideoTracks()
+     if(!track||track.getSettings().displaySurface!=='browser'||next.getTracks().length!==1){
+       halt(next);reset('只接受瀏覽器分頁。已拒絕視窗、整個螢幕或無法辨識的來源。');return
+     }
+     stream=next
+     const ended=()=>{if(version===epoch)reset('分頁分享已結束。')}
+     track.addEventListener('ended',ended,{once:true})
+     stream.addEventListener('inactive',ended,{once:true})
+     if(track.readyState!=='live'){ended();return}
+     track.onmute=()=>{if(version===epoch){video.style.visibility='hidden';message.textContent='來源暫停，等待畫面恢復。'}}
+     track.onunmute=()=>{if(version===epoch){video.style.visibility='';message.textContent='分頁顯示中 · 僅限本機'}}
+     video.style.visibility=''
+     video.srcObject=stream
+     video.muted=true
+     intro.hidden=start.hidden=true
+     stop.hidden=false
+     expand.hidden=!document.fullscreenEnabled
+     message.textContent='正在載入分頁…'
+     await video.play()
+     if(version===epoch)crop.hidden=false
+     if(version===epoch&&!track.muted)message.textContent='分頁顯示中 · 僅限本機'
+   }catch(e){
+     if(version!==epoch){halt(next);return}
+     halt(next)
+     if(e.name==='NotSupportedError'){reset('此瀏覽器不支援分頁分享。請使用電腦版 Chrome 或 Edge。');return}
+     reset(e.name==='NotAllowedError'||e.name==='AbortError'?'未分享分頁。你可以重新選擇。':'無法顯示分頁，請確認 Teams 分頁仍開啟，再用電腦版 Chrome 或 Edge 重試。')
+   }
+ }
+ const hidden=()=>{if(!view.hidden)reset('已停止顯示。')}
+ $('#collapse').addEventListener('click',()=>{if(!panel.classList.contains('compact'))hidden()})
+ const list=document.querySelector('#ragicListView')
+ if(list)new MutationObserver(()=>{if(list.hidden)hidden()}).observe(list,{attributes:true,attributeFilter:['hidden']})
+ window.addEventListener('pagehide',hidden)
+ if(location.hash==='#teams')select(true)
+}
+
 function mount($){
  let cleanup
  const box=$('article'),state=$('header span'),exit=$('#personal'),hint=$('#localInfo')
@@ -729,16 +832,74 @@ if (host) {
   article:has(#stream){overflow:hidden}
   :host([data-theme=dark]) #chats button.active{background:#165a67}
   @container(max-width:800px){nav:has(#chats){height:360px}article:has(#stream){height:420px}}
+  .teamsMode main,.teamsMode header span,.teamsMode #toggle,.compact #teamsView,.compact #switchChat,#teamsView [hidden],#teamsView[hidden]{display:none}
+  #switchChat[aria-pressed=true]{margin-left:auto;background:#fff;color:#183352}
+  #teamsView{height:calc(100% - 66px);display:flex;flex-direction:column;background:#101c30;color:#f3f7ff}
+  #teamsStage{flex:1;min-height:0;display:flex;flex-direction:column;background:#101c30;overflow:auto}
+  #teamsIntro{margin:auto;max-width:540px;padding:16px 22px;text-align:center}
+  #teamsIntro h3{font-size:20px;margin:10px 0 6px}
+  #teamsIntro p{color:#d0dceb;margin:6px auto 16px;text-wrap:pretty}
+  #teamsView small{color:#bdcde1;font-size:13px}
+  .tabIcon{display:inline-grid;place-items:center;width:50px;height:50px;border-radius:14px;color:white;background:#5355aa}
+  .teamsActions,.teamsBar{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
+  .teamsActions{margin-bottom:14px}
+  #teamsView button,.teamsActions a{background:#263955;color:white;border:1px solid #536780;border-radius:8px;padding:8px 13px;font:inherit;text-decoration:none}
+  #teamsView #chooseTab{background:#5859ba;border-color:#8b8dea;font-weight:600}
+  #teamsView button:disabled{opacity:.55;cursor:wait}
+  #teamsView button:not(:disabled):hover,.teamsActions a:hover{filter:brightness(1.25)}
+  #teamsVideo{width:100%;flex:1;min-height:0;object-fit:contain;background:#060d18}
+  #teamsIntro:not([hidden])+#teamsVideo{display:none}
+  .teamsBar{font-size:14px;padding:6px 12px;background:#172940}
+  .teamsBar:not(:has(button:not([hidden]))):has(output:empty){display:none}
+  #teamsNotice{margin-right:auto}
+  #teamsView #stopTab{background:#9d3342;border-color:#c05a69}
+  .teamsFoot{padding:6px 14px;text-align:center}
+  @container(max-width:520px){#switchChat{font-size:12px;padding:5px}#teamsIntro{padding:10px}.teamsBar{gap:4px}.tabIcon{display:none}#teamsView button,.teamsActions a{padding:5px 8px}}
+  #teamsView #cropTab,#teamsView .teamsReview :is(.run,.importLog){background:#5556ba;color:white;border-color:#7677d6}
+  .teamsReview{width:min(96vw,1680px);height:92vh;max-width:98vw;max-height:96dvh;background:#101c30;color:white;padding:0;border:0;border-radius:14px;overflow:hidden}
+  .teamsReview[open]{display:flex;flex-direction:column}
+  .teamsReview::backdrop{background:#050e20cb}
+  .reviewTop,.commands{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+  .reviewTop{padding:10px 18px;background:#1e3351}
+  .reviewBody{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(315px,30%)}
+  .capture,.audit{padding:16px;overflow:auto}
+  .snapshot{position:relative;overflow:hidden;margin:12px 0;border-radius:5px}
+  .snapshot canvas{display:block;width:100%;touch-action:none;cursor:crosshair}
+  .bounds{position:absolute;pointer-events:none;border:2px solid #41e9e8;background:#00d5ff0f;box-shadow:0 0 0 100vmax #030b1c83}
+  .commands{margin-bottom:10px}
+  .audit{background:#f5f7fc;color:#162947}
+  .audit label{display:block;font-weight:600;font-size:14px}
+  .audit :is(input,select,textarea){display:block;font:400 15px/1.5 system-ui;color:#182b45;background:white;border:1px solid #bbc9dc;border-radius:7px;padding:8px;width:100%;margin:4px 0 12px}
+  #teamsView .audit small{color:#455c76}
+  .audit button{width:100%;margin:6px 0 12px}
+  .reviewNote{padding:10px 18px;background:#183c53;color:#d6f6ff}
+  @container(max-width:820px){.reviewBody{display:block;overflow:auto}.capture,.audit{overflow:visible}.reviewTop{padding:6px 10px}.reviewNote{font-size:13px}}
   </style>
-  <div class="panel" role="region" aria-label="通訊中心"><header><strong>通訊中心</strong><span role="status">尚未登入</span><button id="toggle" aria-expanded="true">收合 AI</button><button id="collapse" aria-expanded="true">收合</button></header>
-  <main><nav><h3>Telegram</h3><div id="cloud"></div><button id="personal" hidden>取消登入</button><small>Teams 尚未串接</small></nav>
+  <div class="panel" role="region" aria-label="通訊中心"><header><strong>通訊中心</strong><span role="status">尚未登入</span><button id="switchChat" aria-pressed="false" aria-controls="teamsView">Teams 分頁</button><button id="toggle" aria-expanded="true">收合 AI</button><button id="collapse" aria-expanded="true">收合</button></header>
+  <main><nav><h3>Telegram</h3><div id="cloud"></div><button id="personal" hidden>取消登入</button></nav>
   <i id="left"></i><article></article><i id="right"></i>
   <aside><h3>AI 工作面板</h3><div id="desk"></div><p id="localInfo"></p>
   <small>僅「我的最愛」可傳送。其他對話唯讀。日誌需確認後才帶入。</small>
   <b>登入與隱私</b><p>請確認網址為 kkk6328.github.io。掃碼會授權 Telegram 帳號登入，傳送範圍由本頁程式限制。</p>
-  <small>共用電腦請勿保留登入。離開前請按「登出 Telegram」。關閉分頁會停止更新，無法代替登出。</small></aside></main></div>`
+  <small>共用電腦請勿保留登入。離開前請按「登出 Telegram」。關閉分頁會停止更新，無法代替登出。</small></aside></main>
+  <div id="teamsView" hidden>
+    <div id="teamsStage">
+      <div id="teamsIntro">
+        <div class="tabIcon" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4M3 7h18"/></svg></div>
+        <h3>在這裡看 Teams 畫面</h3>
+        <p>你的 Teams 已開著？按「選擇 Teams 分頁」，點選顯示自己名字的 Teams 分頁，再按「分享」。</p>
+        <div class="teamsActions"><a href="https://teams.live.com/v2/" target="_blank" rel="noopener noreferrer">還沒開啟 Teams？↗</a><button id="chooseTab">選擇 Teams 分頁</button></div>
+        <small>整個分頁會跟著畫面更新，無法辨識帳號或聊天對象。請勿選取登入頁或客戶對話。</small>
+      </div>
+      <video id="teamsVideo" muted playsinline disablepictureinpicture disableremoteplayback aria-label="所選分頁即時畫面"></video>
+      <div class="teamsBar"><output id="teamsNotice" aria-live="polite"></output><button id="cropTab" hidden>框選訊息</button><button id="expandTab" hidden>全螢幕</button><button id="stopTab" hidden>停止顯示</button></div>
+    </div>
+    <small class="teamsFoot">分頁僅在本機顯示。按「框選訊息」辨識文字，不收音、不上傳截圖。請在 Teams 原分頁操作，切換聊天前先停止顯示。</small>
+  </div>
+</div>`
   const $ = s => root.querySelector(s)
   mount($)
+  mountTeams($)
   for(const bar of root.querySelectorAll('i')){
     const left=bar.id==='left'
     const key=left?'--a':'--b'
