@@ -1,4 +1,6 @@
 // Only encrypted credentials and an optional session are persisted, never chat history.
+const fileLimit=50*1024*1024
+const autoImageLimit=10*1024*1024
 const storageKey='csr.telegram.self.v1'
 const bytes=new TextEncoder()
 async function vaultKey(pass,salt){
@@ -120,10 +122,11 @@ function browse($,tg,notice,invalid){
  }
  $('#again').onclick=()=>{round=0;sync()}
  function fileButton(m,card,version){
-   const label=m.name+(m.size?' · '+Math.ceil(m.size/1024)+' KB':'')
+   const size=m.size>=1048576?(m.size/1048576).toFixed(1)+' MB':Math.ceil(m.size/1024)+' KB'
+   const label=m.name+(m.size?' · '+size:'')
    const live=()=>!dead&&version===gen&&card.isConnected
    if(!m.load&&!m.thumb){
-     const reason=m.restricted?'受保護':m.size>10485760?'超過 10 MB':'無法預覽'
+     const reason=m.restricted?'受保護':m.size>fileLimit?'超過 50 MB':'無法預覽'
      card.append(elem('small',label+'（'+reason+'，請在 Telegram 開啟）'));return
    }
    const controller=new AbortController(),owned=new Set()
@@ -136,7 +139,7 @@ function browse($,tg,notice,invalid){
    }
    async function read(loader,type){
      const data=await loader(controller.signal)
-     if(!live()||!data.byteLength||data.byteLength>10485760)throw Error('invalid')
+     if(!live()||!data.byteLength||data.byteLength>fileLimit)throw Error('invalid')
      const url=URL.createObjectURL(new Blob([data],{type}))
      urls.add(url);owned.add(url)
      return url
@@ -177,12 +180,12 @@ function browse($,tg,notice,invalid){
      card.append(dialog);dialog.showModal()
    }
    preview.onclick=()=>!small?show():m.image&&m.load?action.click():enlarge(small)
-   if(m.thumb||m.image){
+   if(m.thumb||(m.image&&m.size<=autoImageLimit)){
      card.append(preview)
      preview.start=show
      observer.observe(preview)
    }
-   if(!m.load){card.append(elem('small',label+'（原檔請在 Telegram 開啟）'));return}
+   if(!m.load){card.append(elem('small',label+(m.size>fileLimit?'（超過 50 MB，原檔請在 Telegram 開啟）':'（原檔請在 Telegram 開啟）')));return}
    const ext=m.name.split('.').pop().toLowerCase()
    if(!m.image&&/^(pdf|txt|log|csv|tsv|md|json|xml|docx|xlsx)$/.test(ext)){
      const open=elem('button','預覽 · '+label)
@@ -210,9 +213,18 @@ function browse($,tg,notice,invalid){
        try{
          const [{render},data]=await Promise.all([import('./attachment-preview.js?v=1'),m.load(request.signal)])
          if(!live()||!dialog.open)return
-         if(!data.byteLength||data.byteLength>10485760)throw Error('invalid')
+         if(!data.byteLength||data.byteLength>fileLimit)throw Error('invalid')
          content.replaceChildren()
-         await render(content,data,ext,type=>{
+         // Bound text decoding independently of the original download size.
+         const textOnly=!['pdf','docx','xlsx'].includes(ext)
+         let end=textOnly?Math.min(data.byteLength,2*1024*1024):data.byteLength
+         if(end<data.byteLength&&!(data[0]===255&&data[1]===254)){
+           // Avoid cutting a UTF-8 character in half.
+           for(let i=0;i<3&&(data[end]&192)===128;i++)end--
+         }
+         const sample=end<data.byteLength?data.subarray(0,end):data
+         if(sample!==data)content.append(elem('small','大型文字檔只預覽開頭部分，下載可取得完整內容。'))
+         await render(content,sample,ext,type=>{
            objectUrl=URL.createObjectURL(new Blob([data],{type}))
            urls.add(objectUrl);owned.add(objectUrl)
            return objectUrl
@@ -241,6 +253,12 @@ function browse($,tg,notice,invalid){
          const link=elem('a','再次下載 · '+label)
          link.href=url;link.download=m.name.replace(/[\\/\u0000-\u001f]/g,'_')
          action.replaceWith(link);link.click()
+         setTimeout(()=>{
+           if(!owned.delete(url))return
+           URL.revokeObjectURL(url);urls.delete(url)
+           action.textContent=title
+           link.replaceWith(action)
+         },60000)
        }
      }catch(e){
        if(live()){failure(e);action.textContent='載入失敗，重試 · '+label}
@@ -314,7 +332,7 @@ function browse($,tg,notice,invalid){
        first=false
        status.textContent='Telegram · 唯讀'
        info.textContent=(items.size?'更新於 '+new Date().toLocaleTimeString('zh-TW'):'沒有訊息')+' · 不發送已讀回條'
-       hint.textContent=notice+'目前對話約每 8 秒更新，清單約每 20 秒更新。自動顯示可用縮圖，點圖放大。沒有縮圖的圖片會載入原圖，原檔上限 10 MB。'
+       hint.textContent=notice+'目前對話約每 8 秒更新，清單約每 20 秒更新。自動顯示可用縮圖，點圖放大。單檔上限 50 MB。超過 10 MB 的圖片需點選才載入原圖。'
      }catch(e){
        if(!current())return
        failure(e)
@@ -499,7 +517,7 @@ function mount($){
    abort=new AbortController()
    const signal=abort.signal
    try{
-     const sdk=await import('./tg-sdk.js?v=media1')
+     const sdk=await import('./tg-sdk.js?v=files50')
      if(epoch!==id)return
      const tg=client=sdk.openClient(config.apiId,config.apiHash)
      await within(tg.prepare(),15000)
