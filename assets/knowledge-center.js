@@ -405,7 +405,7 @@ function mountTeams($){
    const version=epoch
    crop.disabled=true
    try{
-     const {review}=await import('./teams-review.js?v=1')
+     const {review}=await import('./teams-review.js?v=2')
      if(version!==epoch||!stream)return
      closeReview=review(stage,video)
    }catch{message.textContent='無法載入框選工具，請重新整理。'}
@@ -868,6 +868,11 @@ if (host) {
   .bounds{position:absolute;pointer-events:none;border:2px solid #41e9e8;background:#00d5ff0f;box-shadow:0 0 0 100vmax #030b1c83}
   .commands{margin-bottom:10px}
   .audit{background:#f5f7fc;color:#162947}
+  .drop{border:1px dashed #6470bd;background:#edf0ff;padding:10px;text-align:center;border-radius:8px;margin-bottom:12px}
+  .proof{max-height:30vh;overflow:auto;background:#152237;border-radius:6px}
+  .proof canvas{display:block;width:100%;cursor:zoom-in}
+  .proof.zoom canvas{width:210%;max-width:none;cursor:zoom-out}
+  .checkNote{padding:8px 0;font-size:14px;color:#93450c}
   .audit label{display:block;font-weight:600;font-size:14px}
   .audit :is(input,select,textarea){display:block;font:400 15px/1.5 system-ui;color:#182b45;background:white;border:1px solid #bbc9dc;border-radius:7px;padding:8px;width:100%;margin:4px 0 12px}
   #teamsView .audit small{color:#455c76}
