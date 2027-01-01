@@ -1,5 +1,5 @@
 // Extractive, local analysis. No network calls, training on Telegram data or persistent history.
-const categories=[
+export const categories=[
  ['卡單','卡單 未結算 未派彩 注單卡住 未結束 stuck pending unsettled unfinished settlement'],
  ['注單確認','注單確認 查詢注單 下注 確認局號 查單 bet round wager replay check verify'],
  ['帳務 (問題)','餘額 帳務 扣款 重複扣款 錢包 派彩 異常金額 balance debit credit wallet payout refund'],
@@ -42,7 +42,7 @@ export function analyze(rows){
   analysis:['分類建議：'+category,'問題摘錄：'+line(issue),'本帳號回覆／紀錄：'+(handled.map(line).join('\n')||'未選取'),
    '最後一則：'+line(rows.at(-1)),'待追蹤線索：'+(follow.map(line).join('\n')||'請人工確認')].join('\n\n')}
 }
-function transfer(draft,signal,report){
+export function transfer(draft,signal,report){
  const origin='https://workspace.pworker168.com'
  const key=crypto.randomUUID().replaceAll('-','')
  const tab=window.open(origin+'/work/log-new.html#tg-import='+key,'_blank')
